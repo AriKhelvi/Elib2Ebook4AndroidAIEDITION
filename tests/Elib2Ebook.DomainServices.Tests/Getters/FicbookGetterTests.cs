@@ -213,6 +213,53 @@ public class FicbookGetterTests
     }
 
     [Fact]
+    public async Task ReaderTagsPreserveIndentationAndCenteredSeparatorWithoutExposingAttributes()
+    {
+        var handler = new Handler([Part(1, 1)])
+        {
+            Text = "<tab>Первый абзац</tab>\n<tab><CENTER style='background:url(https://example.test/)' onclick='steal()'>"
+                + "<b>***</b></CENTER>\n<TAB />Последний <герой> &lt;center&gt; &amp;lt;tab&amp;gt; <tablet>"
+        };
+        using var getter = await CreateGetter(handler);
+
+        using var book = await getter.Get(BookUri);
+
+        var doc = new HtmlAgilityPack.HtmlDocument();
+        doc.LoadHtml(Assert.Single(book.Chapters).Content);
+        var separator = Assert.Single(doc.DocumentNode.SelectNodes("//div[@style]"));
+        Assert.Equal("text-align:center", separator.GetAttributeValue("style", ""));
+        Assert.Equal("***", separator.InnerText);
+        Assert.Equal("***", separator.SelectSingleNode("b")?.InnerText);
+        Assert.Null(doc.DocumentNode.SelectSingleNode("//tab|//center|//tablet|//герой"));
+        var text = WebUtility.HtmlDecode(doc.DocumentNode.InnerText);
+        Assert.StartsWith(new string('\u00a0', 6) + "Первый абзац", text);
+        Assert.Contains(new string('\u00a0', 6) + "Последний <герой> <center> &lt;tab&gt; <tablet>", text);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.DoesNotContain(doc.DocumentNode.Descendants().SelectMany(node => node.Attributes),
+            attribute => attribute.Name != "style" || attribute.Value != "text-align:center");
+    }
+
+    [Theory]
+    [InlineData("<tab>Первый\n<tab>Второй", "Первый", "Второй")]
+    [InlineData("<center>***</center>", "***", "***")]
+    public async Task ReaderTagsAreRecognizedWithoutOtherHtmlTags(string source, string first, string last)
+    {
+        var handler = new Handler([Part(1, 1)]) { Text = source };
+        using var getter = await CreateGetter(handler);
+
+        using var book = await getter.Get(BookUri);
+
+        var doc = new HtmlAgilityPack.HtmlDocument();
+        doc.LoadHtml(Assert.Single(book.Chapters).Content);
+        var text = WebUtility.HtmlDecode(doc.DocumentNode.InnerText);
+        Assert.Contains(first, text);
+        Assert.Contains(last, text);
+        Assert.DoesNotContain("<tab>", text);
+        Assert.DoesNotContain("<center>", text);
+        Assert.DoesNotContain("</center>", text);
+    }
+
+    [Fact]
     public async Task RichTextKeepsFootnotesAndFormattingWithoutActiveContentOrAttributes()
     {
         var handler = new Handler([Part(1, 1)])
@@ -260,6 +307,7 @@ public class FicbookGetterTests
     [InlineData("{\"result\":true,\"data\":\"\"}")]
     [InlineData("{\"result\":true,\"data\":\" \\n \\t\"}")]
     [InlineData("{\"result\":true,\"data\":\"<p><br /></p>\"}")]
+    [InlineData("{\"result\":true,\"data\":\"<tab><center></center>\"}")]
     [InlineData("{\"result\":true,\"data\":null}")]
     [InlineData("{\"result\":true,\"data\":{\"text\":\"Другой контракт\"}}")]
     [InlineData("<html><h1>Войдите на сайт</h1></html>")]

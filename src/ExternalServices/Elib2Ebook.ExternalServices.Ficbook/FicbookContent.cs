@@ -7,11 +7,13 @@ namespace Elib2Ebook.ExternalServices.Ficbook;
 /// <summary>Строка мобильного API: обычный текст или ограниченная разметка читалки.</summary>
 public static partial class FicbookContent
 {
+    private const string Indent = "&#160;&#160;&#160;&#160;&#160;&#160;";
+
     private static readonly HashSet<string> FormattingTags = new(StringComparer.OrdinalIgnoreCase)
     {
         "p", "div", "span", "b", "strong", "i", "em", "u", "s", "strike", "del",
         "sub", "sup", "br", "hr", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6",
-        "ul", "ol", "li", "a", "footnote"
+        "ul", "ol", "li", "a", "footnote", "tab", "center"
     };
 
     // Токенизируем только цельные теги; неизвестные конструкции остаются буквальным текстом.
@@ -46,6 +48,18 @@ public static partial class FicbookContent
             {
                 html.Append(EncodeText(token.Value));
             }
+            else if (name == "tab")
+            {
+                // Маркер отступа мобильной читалки, не контейнер. Закрывающий тег
+                // не добавляет ещё один отступ; экранированное &lt;tab&gt; остаётся текстом.
+                if (!token.Groups["close"].Success) html.Append(Indent);
+            }
+            else if (name == "center")
+            {
+                // EPUB сохраняет выравнивание; общий FB2-сборщик получает отдельный
+                // блок и сохраняет разделитель/текст. Атрибуты сервера не переносим.
+                html.Append(token.Groups["close"].Success ? "</div>\n" : "\n<div style=\"text-align:center\">");
+            }
             else if (name == "footnote")
             {
                 // В EPUB/FB2 примечание остаётся рядом с текстом без JS-обработчика мобильной читалки.
@@ -77,6 +91,6 @@ public static partial class FicbookContent
         // Повторное экранирование сохраняет буквальные <теги> и не превращает их в разметку.
         return WebUtility.HtmlEncode(WebUtility.HtmlDecode(value))
             .Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "<br />")
-            .Replace("\t", "&#160;&#160;&#160;&#160;&#160;&#160;");
+            .Replace("\t", Indent);
     }
 }
