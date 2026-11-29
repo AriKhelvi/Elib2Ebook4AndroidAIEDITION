@@ -64,7 +64,7 @@ public static class LitnetOAuth
     }
 
     /// <summary>Возвращает код только для точного адреса возврата и текущей попытки входа.</summary>
-    public static string ValidateCallback(LitnetAuthorizationRequest request, Uri callbackUri)
+    public static string ValidateCallback(LitnetAuthorizationRequest request, Uri callbackUri, DateTimeOffset? utcNow = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (callbackUri == null || !callbackUri.IsAbsoluteUri
@@ -74,6 +74,10 @@ public static class LitnetOAuth
             || callbackUri.UserInfo.Length != 0 || callbackUri.Fragment.Length != 0
             || !string.Equals(callbackUri.AbsolutePath, CallbackEndpoint.AbsolutePath, StringComparison.Ordinal))
             throw new InvalidOperationException("Litnet вернул неподходящий адрес завершения входа.");
+
+        var age = (utcNow ?? DateTimeOffset.UtcNow) - request.CreatedAtUtc;
+        if (age < TimeSpan.Zero || age > TimeSpan.FromMinutes(15))
+            throw new InvalidOperationException("Эта попытка входа Litnet больше недействительна. Начните вход заново.");
 
         var query = ParseCallbackQuery(callbackUri.Query);
         if (string.IsNullOrEmpty(request.State)

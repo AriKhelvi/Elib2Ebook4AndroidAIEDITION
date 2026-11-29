@@ -50,6 +50,29 @@ public class LitnetOAuthTests
     }
 
     [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(899999, true)]
+    [InlineData(900000, true)]
+    [InlineData(900001, false)]
+    [InlineData(3600000, false)]
+    public void CallbackRejectsExpiredAndFutureAttemptIncludingExactLifetimeBoundary(int ageMilliseconds, bool accepted)
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+        var request = LitnetOAuth.CreateAuthorization("device") with { CreatedAtUtc = now.AddMilliseconds(-ageMilliseconds) };
+        if (accepted)
+            Assert.Equal("private-code", LitnetOAuth.ValidateCallback(request, Callback(request, "private-code"), now));
+        else
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                LitnetOAuth.ValidateCallback(request, Callback(request, "private-code"), now));
+            Assert.Contains("Начните вход заново", error.Message);
+            Assert.DoesNotContain("private", error.ToString());
+            Assert.DoesNotContain(request.State, error.ToString());
+        }
+    }
+
+    [Theory]
     [InlineData("http://id.litnet.com/auth/l-audio/callback")]
     [InlineData("https://id.litnet.com.evil.test/auth/l-audio/callback")]
     [InlineData("https://evil.test/auth/l-audio/callback")]
