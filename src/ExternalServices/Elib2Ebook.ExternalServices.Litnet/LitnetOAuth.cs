@@ -116,11 +116,11 @@ public static class LitnetOAuth
             ["client_id"] = ClientId,
             ["device_id"] = session.DeviceId,
             ["refresh_token"] = session.RefreshToken
-        }, session.DeviceId, ct);
+        }, session.DeviceId, ct, session.RefreshToken);
     }
 
     private static async Task<LitnetOAuthSession> SendTokenRequestAsync(HttpClient client, string endpoint,
-        Dictionary<string, string> body, string deviceId, CancellationToken ct)
+        Dictionary<string, string> body, string deviceId, CancellationToken ct, string previousRefreshToken = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         // Общий клиент может содержать Host, Cookie, Authorization или заголовки другого сайта.
@@ -150,7 +150,10 @@ public static class LitnetOAuth
                 ? nested : default;
             var internalAccess = ReadToken(internalTokens, "access_token");
             var access = internalAccess ?? ReadToken(root, "access_token");
-            var refresh = ReadToken(internalTokens, "refresh_token") ?? ReadToken(root, "refresh_token");
+            // refresh-internal может обновить только access_token без ротации refresh_token.
+            // При первом обмене кода прежнего токена нет: полный ответ по-прежнему обязателен.
+            var refresh = ReadToken(internalTokens, "refresh_token") ?? ReadToken(root, "refresh_token")
+                ?? previousRefreshToken;
             if (string.IsNullOrWhiteSpace(access) || string.IsNullOrWhiteSpace(refresh))
                 throw InvalidResponse();
             // Внешний и внутренний access_token могут иметь разный срок действия.

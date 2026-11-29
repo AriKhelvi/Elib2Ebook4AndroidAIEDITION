@@ -154,8 +154,75 @@ public class LitnetOAuthTests
     }
 
     [Theory]
+    [InlineData("{\"access_token\":\"new-access\",\"expires_in\":1800}")]
+    [InlineData("{\"access_token\":\"new-access\",\"refresh_token\":null,\"expires_in\":1800}")]
+    [InlineData("{\"internal\":{\"access_token\":\"new-access\",\"expires_in\":1800}}")]
+    public async Task RefreshWithoutRotationPreservesTokenForNextRefresh(string response)
+    {
+        var old = new LitnetOAuthSession("old-access", "old-refresh+/=", "device", DateTimeOffset.UtcNow.AddHours(-1));
+        var requests = 0;
+        using var client = Client(async request =>
+        {
+            requests++;
+            Assert.Equal(LitnetOAuth.RefreshEndpoint, request.RequestUri!.AbsoluteUri);
+            var form = HttpUtility.ParseQueryString(await request.Content!.ReadAsStringAsync());
+            Assert.Equal(old.RefreshToken, form["refresh_token"]);
+            Assert.Equal(old.DeviceId, form["device_id"]);
+            return requests == 1 ? Json(response)
+                : Json("""{"access_token":"rotated-access","refresh_token":"rotated-refresh"}""");
+        });
+
+        var before = DateTimeOffset.UtcNow;
+        var updated = await LitnetOAuth.RefreshAsync(client, old);
+        Assert.Equal("new-access", updated.AccessToken);
+        Assert.Equal(old.RefreshToken, updated.RefreshToken);
+        Assert.Equal(old.DeviceId, updated.DeviceId);
+        Assert.InRange(updated.ExpiresAtUtc!.Value, before.AddMinutes(30), DateTimeOffset.UtcNow.AddMinutes(30));
+        var rotated = await LitnetOAuth.RefreshAsync(client, updated);
+        Assert.Equal("rotated-access", rotated.AccessToken);
+        Assert.Equal("rotated-refresh", rotated.RefreshToken);
+        Assert.Equal(2, requests);
+        Assert.Equal("old-access", old.AccessToken);
+        Assert.DoesNotContain(old.RefreshToken, updated.ToString());
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"access_token\":null}")]
+    [InlineData("{\"access_token\":\" \"}")]
+    [InlineData("{\"access_token\":42}")]
+    [InlineData("{\"access_token\":\"secret\",\"refresh_token\":\"\"}")]
+    [InlineData("{\"access_token\":\"secret\",\"refresh_token\":42}")]
+    [InlineData("{\"access_token\":\"secret\",\"internal\":{\"refresh_token\":\" \"}}")]
+    public async Task RefreshStillRejectsInvalidTokensWithoutUsingOldAccessToken(string response)
+    {
+        var old = new LitnetOAuthSession("secret-old-access", "secret-old-refresh", "device", null);
+        var requests = 0;
+        using var client = Client(_ => { requests++; return Task.FromResult(Json(response)); });
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => LitnetOAuth.RefreshAsync(client, old));
+        Assert.DoesNotContain("secret", error.ToString());
+        Assert.Null(error.InnerException);
+        Assert.Equal(1, requests);
+    }
+
+    [Theory]
+    [InlineData("", "refresh")]
+    [InlineData("device\r\n", "refresh")]
+    [InlineData("device", "")]
+    public async Task RefreshRejectsMissingDeviceOrPreviousRefreshBeforeRequest(string deviceId, string refreshToken)
+    {
+        var requests = 0;
+        using var client = Client(_ => { requests++; return Task.FromResult(Json("{\"access_token\":\"new\"}")); });
+        var old = new LitnetOAuthSession("old", refreshToken, deviceId, null);
+        await Assert.ThrowsAsync<ArgumentException>(() => LitnetOAuth.RefreshAsync(client, old));
+        Assert.Equal(0, requests);
+    }
+
+    [Theory]
     [InlineData("{}")]
     [InlineData("{\"access_token\":\"secret\"}")]
+    [InlineData("{\"access_token\":\"secret\",\"refresh_token\":null}")]
+    [InlineData("{\"internal\":{\"access_token\":\"secret\"}}")]
     [InlineData("{\"refresh_token\":\"secret\"}")]
     [InlineData("{\"access_token\":\"secret\",\"refresh_token\":\" \"}")]
     [InlineData("{\"access_token\":\"secret\",\"refresh_token\":\"secret\",\"internal\":{\"access_token\":\"\"}}")]
