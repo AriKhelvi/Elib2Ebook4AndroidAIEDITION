@@ -4,6 +4,7 @@ using System.Text;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Extensions;
+using Elib2Ebook.DomainServices.Misc;
 using EpubSharp;
 using EpubSharp.Format;
 using HtmlAgilityPack;
@@ -125,7 +126,7 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
         }
 
         var pattern = FileProvider.Instance.ReadAllText($"{Options.ResourcesPath}/ChapterPattern.xhtml");
-        var chapters = book.Chapters.Where(c => c.IsValid).Select((chapter, index) => new
+        var chapters = BookFootnotes.Prepare(book.Chapters).Where(c => c.IsValid).Select((chapter, index) => new
         {
             Chapter = chapter, Id = $"chapter-{index + 1}"
         }).ToArray();
@@ -140,6 +141,8 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
         {
             var chapter = item.Chapter;
             var document = ParseContent(chapter.Content);
+            foreach (var note in document.DocumentNode.Descendants().Where(BookFootnotes.IsNote))
+                if (note.Name is "div" or "section") note.Name = "aside";
             foreach (var image in chapter.Images)
             {
                 _writer.AddFile(image.FullName, [], GetImageFormat(image.FullName).ToEpubContentType());

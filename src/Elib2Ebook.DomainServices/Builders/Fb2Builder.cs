@@ -5,6 +5,7 @@ using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Extensions;
+using Elib2Ebook.DomainServices.Misc;
 using HtmlAgilityPack;
 using Microsoft.Extensions.Logging;
 
@@ -20,12 +21,16 @@ public class Fb2Builder : BuilderBase
     private readonly XElement _description;
     private readonly XElement _titleInfo;
     private readonly XElement _body;
+    private readonly XElement _notesBody;
     private readonly XElement _documentInfo;
     private readonly List<TempFile> _images = [];
     private readonly Dictionary<string, string> _anchorTargets = new(StringComparer.Ordinal);
     private readonly HashSet<string> _ambiguousAnchors = new(StringComparer.Ordinal);
     private readonly List<(XElement Root, Dictionary<string, string> Targets)> _anchorScopes = [];
     private int _anchorNumber;
+    private readonly HashSet<string> _noteTargets = new(StringComparer.Ordinal);
+    private int _noteNumber;
+    private const string ResolvedNoteAttribute = "data-e2e-fb2-resolved-noteref";
 
     private static readonly Dictionary<string, string> InlineTags = new()
     {
@@ -41,6 +46,7 @@ public class Fb2Builder : BuilderBase
         _titleInfo = CreateXElement("title-info");
         _documentInfo = CreateXElement("document-info");
         _body = CreateXElement("body");
+        _notesBody = new XElement(_ns + "body", new XAttribute("name", "notes"));
     }
 
     private XElement CreateXElement(string name)
@@ -217,24 +223,118 @@ public class Fb2Builder : BuilderBase
     /// <returns></returns>
     private void WithChapters(IEnumerable<Chapter> chapters)
     {
-        foreach (var chapter in chapters.Where(c => c.IsValid))
+        var sources = BookFootnotes.Prepare(chapters).Where(chapter => chapter.IsValid).ToArray();
+        var targets = new Dictionary<string, List<(int Scope, int Position, bool IsNote)>>(StringComparer.Ordinal);
+        var references = new List<(int Scope, int Position, string Anchor, int[] Ancestors)>();
+        for (var scope = 0; scope < sources.Length; scope++)
         {
-            var section = CreateXElement("section");
-            section.Add(CreateTitle(chapter.Title));
+            // Первый проход хранит только адреса якорей. DOM всей книги одновременно
+            // не нужен, особенно для больших книг с множеством иллюстраций.
+            var doc = new HtmlDocument();
+            doc.LoadHtml(sources[scope].Content);
+            var positions = doc.DocumentNode.Descendants().Select((node, index) => (node, index))
+                .ToDictionary(item => item.node, item => item.index);
+            var position = 0;
+            foreach (var node in doc.DocumentNode.Descendants())
+            {
+                foreach (var anchor in HtmlAnchors(node))
+                {
+                    if (!targets.TryGetValue(anchor, out var items)) targets[anchor] = items = [];
+                    items.Add((scope, position, BookFootnotes.IsNote(node)));
+                }
+                if (node.Name == "a" && BookFootnotes.IsReference(node))
+                {
+                    var href = HtmlEntity.DeEntitize(node.GetAttributeValue("href", ""));
+                    if (href.StartsWith('#')) references.Add((scope, position, Uri.UnescapeDataString(href[1..]),
+                        node.AncestorsAndSelf().Where(positions.ContainsKey).Select(parent => positions[parent]).ToArray()));
+                }
+                position++;
+            }
+        }
+        var notes = sources.Select(_ => new HashSet<int>()).ToArray();
+        var resolvedReferences = sources.Select(_ => new HashSet<int>()).ToArray();
+        foreach (var reference in references)
+        {
+            if (!targets.TryGetValue(reference.Anchor, out var candidates)) continue;
+            var local = candidates.Where(item => item.Scope == reference.Scope).ToArray();
+            if (local.Length > 1 || local.Length == 0 && candidates.Count != 1) continue;
+            var target = local.Length == 1 ? local[0] : candidates[0];
+            if (target.Scope == reference.Scope && reference.Ancestors.Contains(target.Position)) continue;
+            if (target.IsNote)
+            {
+                notes[target.Scope].Add(target.Position);
+                resolvedReferences[reference.Scope].Add(reference.Position);
+            }
+        }
 
+        for (var scope = 0; scope < sources.Length; scope++)
+        {
+            var chapter = sources[scope];
             var doc = new HtmlDocument();
             doc.LoadHtml(chapter.Content);
-            AppendFlow(section, doc.DocumentNode.ChildNodes);
+            var nodePosition = 0;
+            foreach (var node in doc.DocumentNode.Descendants())
+            {
+                // Только проверенная ссылка может стать FB2 popup. Маркер нужен и после
+                // клонирования вложенного примечания; исходная HTML-книга не изменяется.
+                node.Attributes.Remove(ResolvedNoteAttribute);
+                if (resolvedReferences[scope].Contains(nodePosition)) node.SetAttributeValue(ResolvedNoteAttribute, "1");
+                nodePosition++;
+            }
+            var section = CreateXElement("section");
+            section.Add(CreateTitle(chapter.Title));
+            var anchors = new Dictionary<string, string>(StringComparer.Ordinal);
+            _anchorScopes.Add((section, anchors));
+            // Вложенные примечания отделяем изнутри наружу, чтобы ни один текст не попал
+            // сразу в две секции. Исходный порядок примечаний при этом сохраняется.
+            var orderedNotes = doc.DocumentNode.Descendants().Where((_, position) => notes[scope].Contains(position)).ToArray();
+            var detached = new Dictionary<HtmlNode, HtmlNode>();
+            foreach (var note in orderedNotes.OrderByDescending(note => note.Ancestors().Count()))
+            {
+                detached[note] = note.CloneNode(true);
+                note.Remove();
+            }
+            var noteSections = new List<(XElement Section, HtmlNode Note)>();
+            foreach (var original in orderedNotes)
+            {
+                var note = detached[original];
+                var id = $"note_{++_noteNumber}";
+                var noteSection = new XElement(_ns + "section", new XAttribute("id", id), CreateTitle(_noteNumber.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                _noteTargets.Add(id);
+                foreach (var anchor in HtmlAnchors(note)) RegisterAnchor(anchor, id, anchors);
+                _anchorScopes.Add((noteSection, anchors));
+                noteSections.Add((noteSection, note));
+            }
+            AppendFlow(section, doc.DocumentNode.ChildNodes, localAnchors: anchors);
             if (section.Elements().Count() == 1)
-                section.Add(CreateXElement("empty-line"));
-
-            _body.Add(section);
+            {
+                // Глава, состоявшая только из примечаний, уже представлена в notes.
+                if (orderedNotes.Length == 0) section.Add(CreateXElement("empty-line"));
+            }
+            if (section.Elements().Count() > 1) _body.Add(section);
+            foreach (var (noteSection, note) in noteSections)
+            {
+                AppendFlow(noteSection, note.ChildNodes, localAnchors: anchors);
+                if (noteSection.Elements().Count() == 1) noteSection.Add(CreateXElement("empty-line"));
+                _notesBody.Add(noteSection);
+            }
 
             foreach (var image in chapter.Images)
             {
                 _images.Add(image);
             }
         }
+    }
+
+    private static IEnumerable<string> HtmlAnchors(HtmlNode node) => node.Attributes
+        .Where(attribute => attribute.Name == "id" || node.Name == "a" && attribute.Name == "name")
+        .Select(attribute => CleanText(HtmlEntity.DeEntitize(attribute.Value)))
+        .Where(anchor => !string.IsNullOrWhiteSpace(anchor)).Distinct(StringComparer.Ordinal);
+
+    private void RegisterAnchor(string anchor, string id, Dictionary<string, string> localAnchors)
+    {
+        localAnchors.TryAdd(anchor, id);
+        if (!_anchorTargets.TryAdd(anchor, id) && _anchorTargets[anchor] != id) _ambiguousAnchors.Add(anchor);
     }
 
     private void WithSeria(Seria seria)
@@ -299,8 +399,7 @@ public class Fb2Builder : BuilderBase
             target.SetAttributeValue("id", id);
             foreach (var anchor in pendingAnchors)
             {
-                localAnchors.TryAdd(anchor, id);
-                if (!_anchorTargets.TryAdd(anchor, id)) _ambiguousAnchors.Add(anchor);
+                RegisterAnchor(anchor, id, localAnchors);
             }
             pendingAnchors.Clear();
         }
@@ -410,8 +509,12 @@ public class Fb2Builder : BuilderBase
             {
                 var href = node.GetAttributeValue("href", string.Empty);
                 if (!string.IsNullOrWhiteSpace(href))
+                {
                     format = new XElement(_ns + "a",
                         new XAttribute(_xlink + "href", CleanText(HtmlEntity.DeEntitize(href))));
+                    if (BookFootnotes.IsReference(node) && node.GetAttributeValue(ResolvedNoteAttribute, "") == "1")
+                        format.SetAttributeValue("type", "note");
+                }
             }
 
             // У неподдерживаемых тегов (включая u) сохраняем всё содержимое.
@@ -444,13 +547,18 @@ public class Fb2Builder : BuilderBase
         foreach (var link in root.Descendants(_ns + "a"))
         {
             var href = link.Attribute(_xlink + "href");
-            if (href?.Value.StartsWith('#') != true) continue;
+            if (href?.Value.StartsWith('#') != true)
+            {
+                link.Attribute("type")?.Remove();
+                continue;
+            }
             var anchor = Uri.UnescapeDataString(href.Value[1..]);
             // Одинаковые HTML id в разных главах независимы. Межглавная ссылка
             // разрешается только тогда, когда во всей книге есть единственная цель.
             if (localAnchors.TryGetValue(anchor, out var target)
                 || !_ambiguousAnchors.Contains(anchor) && _anchorTargets.TryGetValue(anchor, out target))
                 href.Value = "#" + target;
+            if (target == null || !_noteTargets.Contains(target)) link.Attribute("type")?.Remove();
         }
     }
 
@@ -473,11 +581,14 @@ public class Fb2Builder : BuilderBase
         _titleInfo.RemoveNodes();
         _documentInfo.RemoveNodes();
         _body.RemoveNodes();
+        _notesBody.RemoveNodes();
         _images.Clear();
         _anchorTargets.Clear();
         _ambiguousAnchors.Clear();
         _anchorScopes.Clear();
         _anchorNumber = 0;
+        _noteTargets.Clear();
+        _noteNumber = 0;
 
         // Модель книги пока не содержит жанр, но FB2 требует хотя бы один.
         _titleInfo.Add(new XElement(_ns + "genre", "unrecognised"));
@@ -521,6 +632,7 @@ public class Fb2Builder : BuilderBase
 
         await _description.WriteToAsync(writer, cancellationToken);
         await _body.WriteToAsync(writer, cancellationToken);
+        if (_notesBody.HasElements) await _notesBody.WriteToAsync(writer, cancellationToken);
         foreach (var image in _images.DistinctBy(image => ImageId(image.FullName)))
         {
             await WriteBinary(writer, image);
