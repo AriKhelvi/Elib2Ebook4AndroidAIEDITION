@@ -16,7 +16,7 @@ public sealed record SiteDiagnosticCase(
 /// </summary>
 public static class SiteDiagnosticCatalog
 {
-    public const string Version = "2026-11-15.1";
+    public const string Version = "2026-11-29.1";
     private const string NoExample = "Подтверждённый адрес отдельной книги пока не найден; проверка скачивания пропущена.";
     private const string WholeBook = "Загрузчик может получить файл или текст всей книги до выделения первой главы; действует общий таймаут случая.";
     private const string TokenRequired = "Загрузчик требует личный token ещё до получения книги; этот сценарий запускается без входа.";
@@ -35,7 +35,7 @@ public static class SiteDiagnosticCatalog
         Missing("bookstab.ru", "При поиске 12 ноября вместо книжного каталога отображалась сторонняя страница."),
         Sample("bookstime.ru", "https://bookstime.ru/book-card/2551", skip: "14 ноября пример вернул HTTP 404; главная страница содержит материалы о школьной программе вместо прежнего книжного каталога."),
         Sample("bookuruk.com", "https://bookuruk.com/book/tihona-dla-mazora-2"),
-        Sample("boosty.to", "https://boosty.to/glvrdru", "Проверяется открытый блог. Загрузчик может запросить несколько постов; действует общий таймаут случая."),
+        Sample("boosty.to", "https://boosty.to/kass2010/posts/635b31db-e045-48c3-a9ae-105b27f6072c", "Проверяется один открытый пост без обхода блога; доступ к закрытым публикациям этим не проверяется."),
         Sample("boovell.ru", "https://boovell.ru/story/e-e-a-ya-gde/"),
         Missing("dark-novels.ru"),
         Sample("desu.me", "https://desu.uno/manga/one-piece.12/", ImagesOnly, "Найденный пример находится на другом домене desu.uno; текущий загрузчик его не распознаёт.", images: true),
