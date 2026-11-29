@@ -90,6 +90,9 @@ public class Options
     [Option("no-chapters", Required = false, HelpText = "Не загружать главы", Default = false)]
     public bool NoChapters { get; set; }
 
+    /// <summary>Диагностическая проба текстовых глав не должна незаметно скачивать аудиокнигу целиком.</summary>
+    public bool AllowAudioDownload { get; set; } = true;
+
     [Option("additional", Required = false, HelpText = "Сохранить дополнительные файлы", Default = false)]
     public bool Additional { get; set; }
 

@@ -6,7 +6,7 @@ namespace Elib2Ebook.DomainServices.Misc;
 
 public static class BuilderProvider
 {
-    public static BuilderBase Get(string format, Options options, ILogger logger)
+    public static BuilderBase Get(string format, Options options, ILogger logger, CancellationToken cancellationToken = default)
     {
         return format.Trim().ToLower() switch
         {
@@ -14,6 +14,7 @@ public static class BuilderProvider
             "epub" => new EpubBuilder(options, logger),
             "json" => new JsonBuilder(options, logger),
             "cbz" => new CbzBuilder(options, logger),
+            AudioZipBuilder.Format => new AudioZipBuilder(options, logger, cancellationToken),
             "txt" => new TxtBuilder(options, logger),
             "json_lite" => new JsonLiteBuilder(options, logger),
             _ => throw new ArgumentException("Неизвестный формат", nameof(format))

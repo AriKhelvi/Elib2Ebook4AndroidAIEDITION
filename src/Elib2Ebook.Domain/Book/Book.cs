@@ -4,6 +4,13 @@ namespace Elib2Ebook.Domain.Book;
 
 public class Book : IDisposable
 {
+    /// <summary>Самостоятельная аудиокнига не требует текстовых глав или дополнительных файлов.</summary>
+    public BookContentKind ContentKind { get; set; }
+
+    public List<AudioTrack> AudioTracks { get; set; } = [];
+    public string[] Narrators { get; set; } = [];
+    public double? AudioDurationSeconds { get; set; }
+
     /// <summary>
     /// Название книги
     /// </summary>
@@ -62,6 +69,7 @@ public class Book : IDisposable
     public void Dispose()
     {
         Cover?.Dispose();
+        foreach (var track in AudioTracks ?? []) track.File?.Dispose();
         AdditionalFiles?.Dispose();
     }
 }

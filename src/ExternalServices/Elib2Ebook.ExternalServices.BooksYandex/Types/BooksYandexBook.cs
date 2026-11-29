@@ -33,12 +33,21 @@ public abstract class BookmateBookBase
 
 public class BooksYandexBook : BookmateBookBase
 {
+    [JsonPropertyName("authors")]
+    public BooksYandexAuthor[] Authors { get; set; }
+
+    [JsonPropertyName("narrators")]
+    public BooksYandexAuthor[] Narrators { get; set; }
+
+    [JsonPropertyName("duration")]
+    public double? DurationSeconds { get; set; }
+
     [JsonPropertyName("authors_objects")]
     public BooksYandexAuthor[] AuthorsObjects { get; set; }
 
     public override BooksYandexAuthor GetAuthor()
     {
-        return AuthorsObjects?.FirstOrDefault();
+        return AuthorsObjects?.FirstOrDefault() ?? Authors?.FirstOrDefault();
     }
 }
 
