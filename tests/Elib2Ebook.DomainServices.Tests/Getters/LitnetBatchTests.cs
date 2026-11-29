@@ -150,22 +150,15 @@ public class LitnetBatchTests
     [InlineData(null, true, LogLevel.Information)]
     [InlineData(true, false, LogLevel.Debug)]
     [InlineData(null, true, LogLevel.Debug)]
-    public async Task Incomplete25ChapterArchiveKeepsFailureAndReportsSafeAccessSummary(
+    public async Task IncompleteArchiveWithoutBrowserSessionKeepsFailureAndReportsSafeAccessSummary(
         bool? access, bool omitAccessField, LogLevel minimumLevel)
     {
-        const string token = "private-litnet-token";
         const string login = "private-litnet-login@example.test";
         const string password = "private-litnet-password";
-        var providerCalls = 0;
         var options = new Options
         {
             Login = login,
-            Password = password,
-            LitnetSessionProvider = (_, _) =>
-            {
-                providerCalls++;
-                return Task.FromResult(new BrowserAuthSession(token, "test-device"));
-            }
+            Password = password
         };
         var log = new ProgressLogger { MinimumLevel = minimumLevel };
         var handler = new FakeHandler
@@ -174,7 +167,6 @@ public class LitnetBatchTests
         };
         using var getter = new LitnetGetter(new BookGetterConfig(options, new HttpClient(handler),
             new CookieContainer(), TempFolderFactory.Create(null), log));
-        await getter.Authorize();
 
         var error = await Assert.ThrowsAsync<LitnetIncompleteChapterArchiveException>(() => getter.Get(BookUri));
 
@@ -184,7 +176,6 @@ public class LitnetBatchTests
         Assert.Contains("Неполная книга не будет сохранена", error.Message);
         Assert.Equal(Enumerable.Range(1, 25).Select(id => (long)id), Assert.Single(handler.Batches));
         Assert.Equal(3, handler.Versions.Count); // Карточка, оглавление и один архив; повторов нет.
-        Assert.Equal(1, providerCalls);
         Assert.Equal(0, handler.SeriesRequests);
         Assert.DoesNotContain(log.Lines, line => line.StartsWith("Загружаю главу"));
         var summary = Assert.Single(log.Lines, line => line.StartsWith("Litnet: неполный архив глав"));
@@ -204,7 +195,7 @@ public class LitnetBatchTests
             Assert.DoesNotContain(log.Lines, line => line.Contains("ID 8"));
         }
         var diagnostics = string.Join("\n", log.Lines) + error;
-        foreach (var privateValue in new[] { token, login, password, LitnetArchiveTestSupport.AppKey, "Текст главы" })
+        foreach (var privateValue in new[] { login, password, LitnetArchiveTestSupport.AppKey, "Текст главы" })
             Assert.DoesNotContain(privateValue, diagnostics);
     }
 
