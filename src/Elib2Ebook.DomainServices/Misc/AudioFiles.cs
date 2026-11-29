@@ -1,6 +1,7 @@
 using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.DomainServices.Misc;
 
@@ -8,6 +9,11 @@ namespace Elib2Ebook.DomainServices.Misc;
 public static class AudioFiles
 {
     public static double? ValidDuration(double? value) => value is > 0 && double.IsFinite(value.Value) ? value : null;
+
+    /// <summary>Загрузка с ограниченным восстановлением сетевого обрыва внутри одной дорожки.</summary>
+    public static Task<TempFile> DownloadAsync(HttpClient client, Uri uri, string directory, string name,
+        CancellationToken ct = default, TimeSpan? readTimeout = null, long? expectedBytes = null, ILogger logger = null)
+        => AudioTrackDownload.DownloadAsync(client, uri, directory, name, ct, readTimeout, expectedBytes, logger);
 
     /// <summary>Предварительная оценка места на локальном томе; ошибки записи всё равно прерывают сборку.</summary>
     public static void EnsureSpace(string directory, long requiredBytes)

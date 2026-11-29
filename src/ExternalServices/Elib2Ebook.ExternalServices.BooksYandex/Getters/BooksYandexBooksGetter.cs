@@ -190,15 +190,9 @@ public class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetter
                 var extension = Path.GetExtension(uri.AbsolutePath);
                 var title = string.IsNullOrWhiteSpace(track.Title) ? $"Часть {i + 1}" : track.Title;
                 Config.Logger.LogInformation("Загружаю аудиотрек {Number}/{Total}", i + 1, playlist.Tracks.Length);
-                using var response = await Config.Client.SendWithTriesAsync(() => new HttpRequestMessage(HttpMethod.Get, uri),
-                    cancellationToken: Config.CancellationToken, completionOption: HttpCompletionOption.ResponseHeadersRead);
-                var file = await AudioFiles.SaveAsync(response, Config.TempFolder.Path,
-                    $"audio-{Guid.NewGuid():N}{extension}", Config.CancellationToken, Config.Client.Timeout);
-                if (expectedBytes is { } expected && new FileInfo(file.FilePath).Length != expected)
-                {
-                    file.Dispose();
-                    throw new InvalidOperationException("Размер аудиотрека не совпадает с полным плейлистом Яндекс Книг. Неполный ZIP не будет сохранён.");
-                }
+                var file = await AudioFiles.DownloadAsync(Config.Client, uri, Config.TempFolder.Path,
+                    $"audio-{Guid.NewGuid():N}{extension}", Config.CancellationToken, Config.Client.Timeout,
+                    expectedBytes, Config.Logger);
                 result.Add(new AudioTrack(i + 1, title, file) { DurationSeconds = AudioFiles.ValidDuration(track.Duration?.Seconds) });
                 Config.Logger.LogInformation("Аудиотрек {Number}/{Total} загружен", i + 1, playlist.Tracks.Length);
             }
