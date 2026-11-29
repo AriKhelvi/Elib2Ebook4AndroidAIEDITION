@@ -1,0 +1,135 @@
+using Elib2Ebook.ExternalServices.LibSocial;
+using Elib2Ebook.ExternalServices.BooksYandex;
+using Elib2Ebook.ExternalServices.Boosty;
+using System.Text.Json;
+
+namespace E2E.Droid.Services;
+
+public sealed record AccountAuthorizationRequest(string Title, Uri AuthorizationUri, Uri CallbackUri)
+{
+    public override string ToString() => "AccountAuthorizationRequest { данные входа скрыты }";
+}
+public interface IAccountAuthorizationBrowser
+{
+    Task<Uri> AuthorizeAsync(AccountAuthorizationRequest request, CancellationToken ct);
+    Task<string> CaptureSessionAsync(BrowserSessionRequest request, CancellationToken ct)
+        => throw new NotSupportedException("Захват сеанса в этом браузере не поддерживается.");
+}
+
+public enum BrowserSessionSource { LitresSid, YandexCookies, StrokiToken, BoostyAuthCookie }
+public sealed record BrowserSessionRequest(string Title, Uri Origin, BrowserSessionSource Source)
+{
+    public bool Matches(Uri uri) => uri is { Scheme: "https", IsDefaultPort: true }
+        && uri.UserInfo.Length == 0 && uri.IdnHost == Origin.IdnHost;
+}
+
+/// <summary>Браузер подтверждает вход у сайта; сохраняется только результат проверенного обмена.</summary>
+public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthorizationBrowser browser,
+    Func<HttpClient> clientFactory = null)
+{
+    private int _busy;
+    public bool IsBusy => Volatile.Read(ref _busy) != 0;
+    public static bool Supports(string host) => LibSocialOAuth.Supports(host) || host is "litres.ru" or "books.yandex.ru" or "boosty.to";
+
+    public async Task<SiteAccount> SignInAsync(string host, string name, CancellationToken ct = default, string accountId = null)
+    {
+        if (!Supports(host)) throw new InvalidOperationException("Вход через сайт для этого сервиса ещё не поддерживается.");
+        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+            throw new InvalidOperationException("Окно входа уже открыто.");
+        try
+        {
+            var existing = accountId == null ? null : await accounts.GetAccountAsync(host, accountId);
+            if (accountId != null && string.IsNullOrEmpty(existing?.Credential.Session?.Subject))
+                throw new InvalidOperationException("Не удалось подтвердить владельца прежнего входа. Добавьте новый аккаунт отдельной записью.");
+            using var client = clientFactory?.Invoke() ?? new HttpClient(new HttpClientHandler
+                { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(45) };
+            string token, kind, subject, profileName = null;
+            if (LibSocialOAuth.Supports(host))
+            {
+                var request = LibSocialOAuth.CreateAuthorization(host);
+                var callback = await browser.AuthorizeAsync(new($"Вход в {host}", request.AuthorizationUri, request.CallbackUri), ct);
+                token = await LibSocialOAuth.ExchangeAsync(client, request, callback, ct);
+                subject = await LibSocialOAuth.ValidateProfileAsync(client, host, token, ct);
+                kind = "libsocial";
+            }
+            else
+            {
+                var yandex = host == "books.yandex.ru";
+                var boosty = host == "boosty.to";
+                var request = new BrowserSessionRequest($"Вход в {host}",
+                    new(yandex ? "https://books.yandex.ru/" : boosty ? "https://boosty.to/" : "https://www.litres.ru/"),
+                    yandex ? BrowserSessionSource.YandexCookies : boosty ? BrowserSessionSource.BoostyAuthCookie : BrowserSessionSource.LitresSid);
+                token = await browser.CaptureSessionAsync(request, ct);
+                if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl))
+                    throw new InvalidOperationException("Сайт не предоставил сеанс. Войдите в свой аккаунт и повторите попытку.");
+                if (yandex)
+                {
+                    var profile = await BooksYandexSession.ValidateProfileAsync(client, token, ct);
+                    profileName = profile.Name;
+                    subject = profile.Id;
+                    kind = "yandex-cookie";
+                }
+                else if (boosty)
+                {
+                    var profile = await BoostySession.ValidateAsync(client, token, ct);
+                    profileName = profile.DisplayName;
+                    subject = profile.Subject;
+                    kind = "boosty-cookie";
+                }
+                else
+                {
+                    var profile = await ValidateLitresAsync(client, token, ct);
+                    profileName = profile.Name;
+                    subject = profile.Subject;
+                    kind = "litres";
+                }
+            }
+            ct.ThrowIfCancellationRequested();
+            if (existing != null && (existing.Credential.Session.Kind != kind || existing.Credential.Session.Subject != subject))
+                throw new InvalidOperationException("На сайте открыт другой аккаунт. Войдите в прежний или добавьте этот отдельной записью.");
+            // Логин и пароль не считываются из страницы. Новый вход не заменяет прежний аккаунт.
+            return await accounts.SaveAccountAsync(host, new(null, null, new(kind, token, Subject: subject)),
+                string.IsNullOrWhiteSpace(name) ? profileName ?? $"Аккаунт {(await accounts.GetAccountsAsync(host)).Count + 1}" : name,
+                accountId)
+                ?? throw new InvalidOperationException("Вход подтверждён, но сохранить его не удалось. Повторите после разблокировки устройства.");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception error) when (error is not InvalidOperationException)
+        {
+            // Ошибка HTTP/JSON не должна выводить callback, код или ответ сервера.
+            throw new InvalidOperationException("Не удалось подтвердить вход на сайте. Проверьте подключение и повторите попытку.");
+        }
+        finally { Interlocked.Exchange(ref _busy, 0); }
+    }
+
+    internal sealed record ValidatedProfile(string Subject, string Name);
+    internal static async Task<ValidatedProfile> ValidateLitresAsync(HttpClient client, string sid, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.litres.ru/foundation/api/users/me/detailed");
+        request.Headers.Add("Session-Id", sid);
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Литрес не подтвердил вход (HTTP {(int)response.StatusCode}). Войдите заново.");
+        await response.Content.LoadIntoBufferAsync(1024 * 1024, ct);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        var root = json.RootElement;
+        // SID выдаётся и гостю: проверяем id пользователя, а не наличие cookie/карточки книги.
+        if (root.ValueKind != JsonValueKind.Object || HasProfileError(root) || !root.TryGetProperty("payload", out var payload)
+            || payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("data", out var data)
+            || data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("id", out var id)
+            || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) || number <= 0)
+            throw new InvalidOperationException("Литрес не подтвердил вход в личный аккаунт. Завершите вход на сайте.");
+        return new(number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            data.TryGetProperty("login", out var login) && login.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(login.GetString()) ? login.GetString() : "Литрес");
+    }
+
+    private static bool HasProfileError(JsonElement root)
+        => new[] { "error", "errors" }.Any(name => root.TryGetProperty(name, out var error) && error.ValueKind switch
+        {
+            JsonValueKind.Null or JsonValueKind.Undefined => false,
+            JsonValueKind.String => !string.IsNullOrEmpty(error.GetString()),
+            JsonValueKind.Array => error.GetArrayLength() > 0,
+            _ => true
+        });
+}

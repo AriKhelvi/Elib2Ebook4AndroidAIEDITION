@@ -1,17 +1,39 @@
 using Elib2Ebook.ExternalServices.Litnet;
+using System.Text.Json;
 
 namespace E2E.Droid.Services;
 
 /// <summary>Встроенное окно сайта: приложение видит только адрес возврата, не поля входа.</summary>
-public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrowser
+public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrowser, IAccountAuthorizationBrowser
 {
+    private int _open;
     public Task<Uri> AuthorizeAsync(LitnetAuthorizationRequest request, CancellationToken ct)
+        => AuthorizeAsync(new AccountAuthorizationRequest("Вход в Litnet", request.AuthorizationUri,
+            new Uri(LitnetOAuth.RedirectUri)), ct);
+
+    public async Task<Uri> AuthorizeAsync(AccountAuthorizationRequest request, CancellationToken ct)
+        => (await OpenAsync(request, null, ct)).Callback;
+
+    public async Task<string> CaptureSessionAsync(BrowserSessionRequest request, CancellationToken ct)
+        => (await OpenAsync(new(request.Title, request.Origin, null), request, ct)).Session;
+
+    private sealed record BrowserResult(Uri Callback, string Session);
+
+    private async Task<BrowserResult> OpenAsync(AccountAuthorizationRequest request, BrowserSessionRequest capture, CancellationToken ct)
+    {
+        if (Interlocked.CompareExchange(ref _open, 1, 0) != 0)
+            throw new InvalidOperationException("Окно входа уже открыто. Завершите или отмените текущий вход.");
+        try { return await OpenWindowAsync(request, capture, ct); }
+        finally { Interlocked.Exchange(ref _open, 0); }
+    }
+
+    private Task<BrowserResult> OpenWindowAsync(AccountAuthorizationRequest request, BrowserSessionRequest capture, CancellationToken ct)
         => MainThread.InvokeOnMainThreadAsync(async () =>
         {
             ct.ThrowIfCancellationRequested();
             var root = Application.Current?.Windows.FirstOrDefault()?.Page
-                ?? throw new InvalidOperationException("Не удалось открыть окно входа Litnet.");
-            var page = new LitnetLoginPage(request);
+                ?? throw new InvalidOperationException("Не удалось открыть окно входа.");
+            var page = new LitnetLoginPage(request, capture);
             using var cancellation = ct.Register(() => MainThread.BeginInvokeOnMainThread(page.Cancel));
             try
             {
@@ -28,33 +50,50 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
 
     private sealed class LitnetLoginPage : ContentPage
     {
-        private readonly LitnetAuthorizationRequest _request;
-        private readonly TaskCompletionSource<Uri> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly AccountAuthorizationRequest _request;
+        private readonly TaskCompletionSource<BrowserResult> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly BrowserSessionRequest _capture;
+        private Uri _currentUri;
         private readonly WebView _web;
         private readonly Label _host;
         private readonly Label _notice;
 
-        public Task<Uri> Result => _completion.Task;
+        public Task<BrowserResult> Result => _completion.Task;
 
-        public LitnetLoginPage(LitnetAuthorizationRequest request)
+        public LitnetLoginPage(AccountAuthorizationRequest request, BrowserSessionRequest capture)
         {
             _request = request;
-            Title = "Вход в Litnet";
+            _capture = capture;
+            Title = request.Title;
             BackgroundColor = Colors.White;
-            _host = new Label { Text = "https://id.litnet.com", TextColor = Colors.Black, FontSize = 16, FontAttributes = FontAttributes.Bold };
-            _notice = new Label { Text = "Введите данные на сайте Litnet. Пароль не сохраняется в приложении.", TextColor = Colors.DarkSlateGray, FontSize = 13 };
+            _host = new Label { Text = request.AuthorizationUri.GetLeftPart(UriPartial.Authority), TextColor = Colors.Black, FontSize = 16, FontAttributes = FontAttributes.Bold };
+            _notice = new Label { Text = capture == null ? "Войдите на сайте. Приложение сохранит сеанс, но не пароль."
+                : "Войдите на сайте и вернитесь на его страницу. Затем нажмите «Я вошёл». Для другого аккаунта сначала выйдите из прежнего на сайте.", TextColor = Colors.DarkSlateGray, FontSize = 13 };
             var cancel = new Button { Text = "Отмена" };
             cancel.Clicked += (_, _) => Cancel();
             var header = new Grid
             {
                 Padding = new Thickness(12, 8),
                 ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Star }, new ColumnDefinition { Width = GridLength.Auto } },
-                RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = GridLength.Auto } }
+                RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = GridLength.Auto } }
             };
             header.Add(_host, 0, 0);
             header.Add(cancel, 1, 0);
             header.Add(_notice, 0, 1);
             Grid.SetColumnSpan(_notice, 2);
+            if (capture != null)
+            {
+                var complete = new Button { Text = "Я вошёл — проверить и сохранить" };
+                complete.Clicked += async (_, _) =>
+                {
+                    complete.IsEnabled = false;
+                    try { await CaptureAsync(); }
+                    catch { _notice.Text = "Не удалось прочитать сеанс. Завершите вход на сайте и повторите попытку."; }
+                    finally { complete.IsEnabled = true; }
+                };
+                header.Add(complete, 0, 2);
+                Grid.SetColumnSpan(complete, 2);
+            }
             _web = new WebView();
             _web.Navigating += OnNavigating;
             _web.Navigated += OnNavigated;
@@ -82,34 +121,61 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
 
         private void OnNavigating(object sender, WebNavigatingEventArgs args)
         {
+            _currentUri = null;
             if (!Uri.TryCreate(args.Url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
                 || uri.UserInfo.Length != 0)
             {
                 args.Cancel = true;
-                _notice.Text = "Открываются только защищённые HTTPS-страницы. Используйте вход на сайте Litnet.";
+                _notice.Text = "Открываются только защищённые HTTPS-страницы. Используйте вход на сайте.";
                 return;
             }
             _host.Text = "https://" + uri.IdnHost + (uri.IsDefaultPort ? "" : ":" + uri.Port);
-            if (uri.IdnHost.Equals("id.litnet.com", StringComparison.OrdinalIgnoreCase)
-                && uri.AbsolutePath == "/auth/l-audio/callback")
+            if (_request.CallbackUri != null && uri.IdnHost.Equals(_request.CallbackUri.IdnHost, StringComparison.OrdinalIgnoreCase)
+                && uri.Port == _request.CallbackUri.Port && uri.AbsolutePath == _request.CallbackUri.AbsolutePath)
             {
                 args.Cancel = true;
-                try
-                {
-                    LitnetOAuth.ValidateCallback(_request, uri);
-                    _completion.TrySetResult(uri);
-                }
-                catch
-                {
-                    _completion.TrySetException(new InvalidOperationException("Litnet не подтвердил вход. Начните вход заново."));
-                }
+                // Точный state, срок попытки и код проверяются адаптером до обмена на токен.
+                _completion.TrySetResult(new(uri, null));
             }
         }
 
         private void OnNavigated(object sender, WebNavigatedEventArgs args)
         {
+            if (args.Result == WebNavigationResult.Success && Uri.TryCreate(args.Url, UriKind.Absolute, out var uri))
+                _currentUri = uri;
             if (args.Result != WebNavigationResult.Success && !_completion.Task.IsCompleted)
                 _notice.Text = "Страница входа не загрузилась. Проверьте подключение и откройте вход заново.";
+        }
+
+        private async Task CaptureAsync()
+        {
+            if (_capture == null || !_capture.Matches(_currentUri))
+            {
+                _notice.Text = $"Вернитесь на {_capture?.Origin.IdnHost} после завершения входа.";
+                return;
+            }
+            string session;
+            if (_capture.Source == BrowserSessionSource.StrokiToken)
+            {
+                // Известный ключ официального сайта. Пароль и содержимое форм не считываются.
+                var raw = await _web.EvaluateJavaScriptAsync("location.origin === 'https://stroki.mts.ru' ? localStorage.getItem('token') : null");
+                session = raw?.StartsWith('"') == true ? JsonSerializer.Deserialize<string>(raw) : raw;
+                if (session == "null") session = null;
+            }
+            else
+            {
+                var cookies = global::Android.Webkit.CookieManager.Instance.GetCookie(_capture.Origin.AbsoluteUri);
+                var cookieName = _capture.Source == BrowserSessionSource.BoostyAuthCookie ? "auth=" : "SID=";
+                session = _capture.Source == BrowserSessionSource.YandexCookies ? cookies
+                    : cookies?.Split(';').Select(part => part.Trim()).Where(part => part.StartsWith(cookieName, StringComparison.Ordinal))
+                        .Select(part => part[cookieName.Length..]).SingleOrDefault();
+            }
+            if (string.IsNullOrWhiteSpace(session) || session.Any(char.IsControl))
+            {
+                _notice.Text = "Сеанс не найден. Войдите в личный аккаунт на сайте и нажмите кнопку ещё раз.";
+                return;
+            }
+            _completion.TrySetResult(new(null, session));
         }
 
         public void Cancel() => _completion.TrySetCanceled();

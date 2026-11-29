@@ -27,7 +27,6 @@ public sealed class BookActions(
             return false;
         }
 
-        var credential = await credentials.GetAsync(CredentialStore.NormalizeHost(record.Url));
         var formats = record.Formats.Where(FormatSupport.All.Contains).ToList();
 
         var started = await downloads.StartAsync(new DownloadRequest
@@ -35,8 +34,9 @@ public sealed class BookActions(
             Urls = [record.Url],
             Formats = formats.Count > 0 ? formats : [FormatSupport.ForUrl(record.Url, settings.TextFormat)],
             NoImage = record.NoImage,
-            Login = credential?.Login,
-            Password = credential?.Password
+            AccountIdByHost = record.AccountId == null ? null : new Dictionary<string, string>
+            { [GetterResolver.SiteHost(new Uri(record.Url))] = record.AccountId },
+            Start = record.Start, End = record.End, StartName = record.StartName, EndName = record.EndName
         });
 
         // Главный экран покажет, что качаем. Только если запустили именно мы: при двойном нажатии

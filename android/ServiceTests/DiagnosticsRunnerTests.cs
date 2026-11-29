@@ -236,6 +236,7 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Equal(!images, options.NoImage);
         Assert.False(options.Cover);
         Assert.False(options.Additional);
+        Assert.False(options.AllowAudioDownload);
         Assert.Equal(images ? ["cbz"] : new[] { "fb2", "epub" }, options.Format);
     }
 
@@ -260,6 +261,17 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Equal(timeout, settings.Timeout);
         Assert.Equal(mode, settings.DelayMode);
         Assert.Equal(delay, settings.CustomDelaySeconds);
+    }
+
+    [Fact]
+    public void SiteMinimumIsCheckedSeparatelyWithoutBlamingTheNetwork()
+    {
+        var guard = typeof(DiagnosticsRunner).GetMethod("GetSiteMinimumDelayProblem", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert.Null(guard.Invoke(null, [new Uri("https://unrelated.example/book"), 5d, 90d]));
+        var detail = (string)guard.Invoke(null, [new Uri("https://boovell.ru/story/book"), 15d, 90d]);
+        Assert.Contains("15", detail);
+        Assert.Contains("не ошибка загрузчика", detail);
+        Assert.Null(guard.Invoke(null, [new Uri("https://boovell.ru/story/book"), 16d, 90d]));
     }
 
     [Fact]

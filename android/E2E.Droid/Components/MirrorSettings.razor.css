@@ -1,0 +1,7 @@
+.mirror-item { padding: 1rem 0; border-bottom: 1px solid var(--md-sys-color-outline-variant, #888); overflow-wrap: anywhere; }
+.mirror-fields { display: grid; gap: 1rem; margin-top: 1rem; }
+.mirror-fields label { display: grid; gap: .4rem; }
+.mirror-fields input[type="url"], .mirror-fields select { width: 100%; min-height: 48px; box-sizing: border-box; padding: .75rem; border: 1px solid var(--md-sys-color-outline, #888); border-radius: 8px; color: inherit; background: transparent; font: inherit; }
+.mirror-fields .mirror-trust { display: flex; align-items: flex-start; gap: .7rem; }
+.mirror-trust input { width: 24px; height: 24px; flex-shrink: 0; }
+.mirror-actions { display: flex; flex-wrap: wrap; gap: .5rem; }

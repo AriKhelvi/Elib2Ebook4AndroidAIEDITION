@@ -38,7 +38,7 @@ public sealed class DiagnosticsRunner(
 {
     /// <summary>Открытый пример для пробного скачивания; доступность сайта проверяется при каждом запуске.</summary>
     public const string DefaultTestUrl = "https://tl.rulate.ru/book/273770";
-    public const string ScenarioVersion = "2026-11-19.1";
+    public const string ScenarioVersion = "2026-11-29.1";
 
     private const int TestChapters = 2;
     private const int MaxLines = 6000;
@@ -336,6 +336,7 @@ public sealed class DiagnosticsRunner(
 
         Line("# Обозначения: [ok] — проверка прошла, [FAIL] — ошибка, [warn] — ограничение или подозрение, [skip] — пропущена, [i] — сведения.");
         Line("# HTTP-ответ и успешный TLS не доказывают работу загрузчика. Проверка примеров не гарантирует работу всех книг сайта.");
+        using var network = new NetworkDiagnostics(platform, Info);
 
         var steps = allSites ? new (string Name, Func<CancellationToken, Task> Run)[]
         {
@@ -858,12 +859,21 @@ public sealed class DiagnosticsRunner(
         {
             Url = [item.BookUrl], Format = item.Images ? ["cbz"] : ["fb2", "epub"],
             Start = item.StartChapter, End = item.StartChapter, NoImage = !item.Images, Additional = false, Cover = false,
-            Login = null, Password = null, AuthCachePath = "", ChapterCachePath = "",
+            Login = null, Password = null, AuthCachePath = "", ChapterCachePath = "", AllowAudioDownload = false,
             Timeout = Math.Clamp(current.Timeout, 1, 60), Delay = current.Delay, DelayMode = current.DelayMode,
             CustomDelaySeconds = current.CustomDelaySeconds,
             Proxy = string.IsNullOrWhiteSpace(current.Proxy) ? null : current.Proxy.Trim(),
             BookNamePattern = "diagnostic-probe", SavePath = Path.Combine(work, "out"), TempPath = Path.Combine(work, "tmp")
         };
+
+    private static string GetSiteMinimumDelayProblem(Uri url, double requestTimeout, double operationTimeout)
+    {
+        var minimum = SiteRequestPolicy.Shared.GetMinimumInterval(url);
+        var budget = Math.Min(requestTimeout, operationTimeout);
+        if (minimum == TimeSpan.Zero || minimum.TotalSeconds < budget) return null;
+        return $"Обязательная пауза сайта {url.IdnHost} — {minimum.TotalSeconds:0.##} с, лимит запроса/примера — {budget:0.##} с. " +
+            "Ожидание паузы исчерпает лимит до отправки следующего запроса. Увеличьте таймаут запроса; пауза сайта не сокращается. Это ограничение настроек диагностики, а не ошибка загрузчика.";
+    }
 
     private async Task<SiteProbeOutcome> RunSiteProbeAsync(SiteDiagnosticCase item, CancellationToken ct)
     {
@@ -872,6 +882,8 @@ public sealed class DiagnosticsRunner(
             return new(SiteDiagnosticStatus.Skipped, "Не проверено из-за настроек приложения. " + settingsProblem);
         if (!Uri.TryCreate(item.BookUrl, UriKind.Absolute, out var url) || url.Scheme is not ("https" or "http") || url.UserInfo.Length > 0)
             return new(SiteDiagnosticStatus.Error, "Некорректный адрес примера в каталоге");
+        if (GetSiteMinimumDelayProblem(url, Math.Clamp(settings.Timeout, 1, 60), SiteDiagnosticBatch.SiteTimeout.TotalSeconds) is { } minimumProblem)
+            return new(SiteDiagnosticStatus.Skipped, minimumProblem);
         if (!GetterResolver.IsSupported(url))
             return new(SiteDiagnosticStatus.Skipped, "Для адреса примера нет включённого загрузчика в этой сборке");
 
@@ -949,6 +961,11 @@ public sealed class DiagnosticsRunner(
 
     private async Task RunDownloadProbeAsync(string label, string text, int start, int end, CancellationToken ct)
     {
+        if (FormatSupport.IsAudio(text))
+        {
+            Skip($"{label}: аудиокнига требует отдельной проверки треков. Короткая диагностика глав не скачивает аудио целиком; для проверки используйте обычное скачивание с подробным журналом.");
+            return;
+        }
         if (!Uri.TryCreate(text, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") || url.UserInfo.Length > 0)
         {
             Fail($"{label}: нужна ссылка HTTP/HTTPS без логина и пароля в адресе");
@@ -965,6 +982,11 @@ public sealed class DiagnosticsRunner(
             return;
         }
 
+        if (GetSiteMinimumDelayProblem(url, settings.Timeout, TimeSpan.FromMinutes(3).TotalSeconds) is { } minimumProblem)
+        {
+            Skip($"{label}: {minimumProblem}");
+            return;
+        }
         var work = Path.Combine(TemporaryWorkspace.DiagnosticsDirectory, "download-" + Guid.NewGuid().ToString("N"));
         var comic = FormatSupport.IsComic(text);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -975,7 +997,7 @@ public sealed class DiagnosticsRunner(
             Timeout = settings.Timeout, Delay = settings.Delay, DelayMode = settings.DelayMode,
             CustomDelaySeconds = settings.CustomDelaySeconds,
             Proxy = string.IsNullOrWhiteSpace(settings.Proxy) ? null : settings.Proxy.Trim(),
-            Start = start, End = end, NoImage = !comic && !settings.Images, Additional = false, Cover = false,
+            Start = start, End = end, NoImage = !comic && !settings.Images, Additional = false, Cover = false, AllowAudioDownload = false,
             BookNamePattern = settings.BookNamePattern,
             SavePath = Path.Combine(work, "out"), TempPath = Path.Combine(work, "tmp")
         };
@@ -1019,6 +1041,10 @@ public sealed class DiagnosticsRunner(
         catch (OperationCanceledException) when (limit.IsCancellationRequested)
         {
             Warn($"{label}: проверка не завершена за 3 минуты; это ограничение диагностики, а не доказательство неработоспособности сайта");
+        }
+        catch (AudioDownloadNotAllowedException)
+        {
+            Skip($"{label}: карточка оказалась аудиокнигой. Короткая диагностика глав не скачивает аудиокниги целиком; проверяйте обычным скачиванием с подробным журналом.");
         }
         catch (Exception ex)
         {
@@ -1182,7 +1208,11 @@ public sealed class DiagnosticsRunner(
 
     private void Ok(string text) => Mark("ok", text, ref _ok);
 
-    private void Fail(string text) => Mark("FAIL", text, ref _failed);
+    private void Fail(string text)
+    {
+        Mark("FAIL", text, ref _failed);
+        NetworkDiagnostics.WriteSnapshot(platform, Info, "ошибка диагностики");
+    }
 
     private void Warn(string text) => Mark("warn", text, ref _warnings);
 

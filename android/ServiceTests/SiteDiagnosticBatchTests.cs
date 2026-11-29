@@ -2,6 +2,8 @@ using System.IO.Compression;
 using System.Net;
 using E2E.Droid.Services;
 using Elib2Ebook.DomainServices.Getters;
+using Elib2Ebook.DomainServices.Configs;
+using Elib2Ebook.DomainServices.Misc;
 
 namespace ServiceTests;
 
@@ -208,6 +210,19 @@ public sealed class SiteDiagnosticBatchTests : IDisposable
         Assert.Contains("не подтверждает ошибку сертификата", network.Detail);
         Assert.DoesNotContain("secret", network.Detail);
         Assert.Equal(SiteDiagnosticStatus.Error, SiteDiagnosticBatch.ClassifyFailure(new NullReferenceException()).Status);
+    }
+
+    [Fact]
+    public void BoovellKeepsActual418AndAudioDiagnosticGuardIsNotALoaderFailure()
+    {
+        var limited = SiteDiagnosticBatch.ClassifyFailure(new InvalidOperationException("wrapper",
+            new SiteRequestLimitException("boovell.ru", (HttpStatusCode)418, TimeSpan.FromMinutes(2))));
+        Assert.Equal(SiteDiagnosticStatus.AccessRestricted, limited.Status);
+        Assert.Contains("HTTP 418", limited.Detail);
+        Assert.DoesNotContain("429", limited.Detail);
+        var audio = SiteDiagnosticBatch.ClassifyFailure(new AudioDownloadNotAllowedException());
+        Assert.Equal(SiteDiagnosticStatus.Skipped, audio.Status);
+        Assert.Contains("аудиокниг", audio.Detail);
     }
 
     [Fact]

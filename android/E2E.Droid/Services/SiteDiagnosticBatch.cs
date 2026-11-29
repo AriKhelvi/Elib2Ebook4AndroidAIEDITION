@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using Elib2Ebook.DomainServices.Getters;
+using Elib2Ebook.DomainServices.Misc;
 
 namespace E2E.Droid.Services;
 
@@ -83,7 +84,9 @@ public static class SiteDiagnosticBatch
     public static SiteProbeOutcome ClassifyFailure(Exception error)
     {
         if (SiteRateLimitScope.IsRateLimited(error))
-            return new(SiteDiagnosticStatus.AccessRestricted, "HTTP 429: сайт ограничил частоту запросов; оставшиеся примеры этого сайта пропускаются до следующего запуска");
+            return new(SiteDiagnosticStatus.AccessRestricted, $"HTTP {SiteRateLimitScope.LimitStatus(error)}: сайт ограничил частоту запросов; оставшиеся примеры этого сайта пропускаются до следующего запуска");
+        if (error is AudioDownloadNotAllowedException)
+            return new(SiteDiagnosticStatus.Skipped, "Карточка оказалась аудиокнигой. Короткая диагностика глав не скачивает аудиокниги целиком; проверяйте их обычным скачиванием с подробным журналом.");
         if (error is SiteAccessException access)
             return new(SiteDiagnosticStatus.AccessRestricted, access.Reason == SiteAccessReason.AgeConfirmationRequired
                 ? "Возрастное ограничение 18+: требуется вход; анонимная диагностика не использует сохранённые учётные данные"

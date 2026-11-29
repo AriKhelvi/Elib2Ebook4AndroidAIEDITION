@@ -78,7 +78,7 @@
                 }
                 @if (!Downloads.MangaLimitExceeded)
                 {
-                    <p class="card-subtitle">Подробности — в журнале ниже. Если сайт требует входа, заполните «Вход на сайт»; при таймаутах увеличьте таймаут в настройках.</p>
+                    <p class="card-subtitle">Подробности — в журнале ниже. Для разбора ошибки включите «Подробный журнал» в настройках и сохраните журнал после повторной попытки.</p>
                 }
             </div>
         </section>
@@ -167,6 +167,10 @@
                 {
                     <span class="assist-chip">Глав: @Downloads.ChaptersLoaded</span>
                 }
+                @if (Downloads.AudioTracksLoaded > 0)
+                {
+                    <span class="assist-chip">Аудиотреков: @Downloads.AudioTracksLoaded</span>
+                }
                 @if (Downloads.Total > 1)
                 {
                     <span class="assist-chip with-icon"><Icon Name="queue" Size="18" />Книга @Downloads.Current из @Downloads.Total</span>
@@ -186,14 +190,14 @@
                 @foreach (var id in FormatSupport.All)
                 {
                     var on = _format == id;
-                    var problem = _hostKnown ? FormatSupport.Problem(id, _comic) : null;
+                    var problem = _hostKnown ? FormatSupport.Problem(id, _comic, _audio) : null;
                     <button type="button" class="segment @(on ? "selected" : "")" role="radio" aria-checked="@(on ? "true" : "false")"
                             disabled="@(problem != null)" title="@(problem ?? FormatDescription(id))" @onclick="() => PickFormat(id)">
                         @if (on)
                         {
                             <Icon Name="check" Size="18" />
                         }
-                        @id.ToUpperInvariant()
+                        @FormatSupport.Label(id)
                     </button>
                 }
             </div>
@@ -213,11 +217,8 @@
             @if (Form.ShowAuth)
             {
                 <div class="expand-body">
-                    @if (CurrentHost == "litnet.com")
-                    {
-                        <LitnetLoginPanel />
-                    }
-                    else
+                    <SiteLoginPanel Host="@CurrentHost" />
+                    @if (CurrentHost != "litnet.com")
                     {
                     <div class="text-field">
                         <label class="text-field-label" for="login">Логин</label>
@@ -243,6 +244,8 @@
 
             <hr class="divider" />
 
+            @if (!_audio)
+            {
             <button type="button" class="list-item two-line" aria-expanded="@(Form.ShowRange ? "true" : "false")" @onclick="() => Form.ShowRange = !Form.ShowRange">
                 <span class="list-item-leading"><Icon Name="range" /></span>
                 <span class="list-item-text">
@@ -300,6 +303,7 @@
                     }
                 </div>
             }
+            }
         </section>
 
         <!-- Скачать -->
@@ -351,6 +355,7 @@
 
     /// <summary>Ссылка на сайт с мангой или комиксами.</summary>
     private bool _comic;
+    private bool _audio;
 
     /// <summary>Сайт из ссылки, для которого в этой сборке нет загрузчика; null — всё в порядке.</summary>
     private string _unsupportedHost;
@@ -360,6 +365,7 @@
 
     private static string FormatDescription(string format) => format switch
     {
+        FormatSupport.AudioZip => "Аудиокнига — ZIP с пронумерованными треками, обложкой и описанием. Распакуйте архив для прослушивания.",
         "epub" => "EPUB — универсальный формат, его открывает большинство читалок.",
         "fb2" => "FB2 — популярен у читалок в России (PocketBook, FBReader и др.).",
         "cbz" => "CBZ — архив картинок: для манги и комиксов.",
@@ -371,6 +377,7 @@
     {
         get
         {
+            if (_audio) return "Аудиокнига сохраняется целиком в ZIP. Настройка дополнительных файлов не требуется.";
             if (_comic)
             {
                 return "Манга и комиксы сохраняются только в CBZ. Формат выбран автоматически.";
@@ -392,7 +399,8 @@
 
     private int UrlRows => Math.Clamp((Form.Urls ?? string.Empty).Count(c => c == '\n') + 1, 1, 6);
 
-    private string CurrentHost => CredentialStore.NormalizeHost(Formatting.ParseUrls(Form.Urls).FirstOrDefault());
+    private string CurrentHost => Uri.TryCreate(Formatting.ParseUrls(Form.Urls).FirstOrDefault(), UriKind.Absolute, out var uri)
+        ? GetterResolver.SiteHost(uri) : null;
 
     private bool HasSavedLogin => CurrentHost != null && CurrentHost == Form.CredentialsHost && !string.IsNullOrEmpty(Form.Login);
 
@@ -435,6 +443,7 @@
     {
         Downloads.Changed += OnChanged;
         LitnetAuth.Changed += OnChanged;
+        Credentials.Changed += OnCredentialsChanged;
         try { await LitnetAuth.InitializeAsync(); }
         catch (LitnetAuthStorageException error) { Toasts.Show(error.Message, ToastKind.Error, 8); }
         // Ссылка могла остаться в поле с прошлого раза (переход между вкладками) — сразу проверяем сайт и формат
@@ -488,6 +497,13 @@
 
         // Подставляем сохранённый логин, когда в поле появилась ссылка на другой сайт
         var host = CurrentHost;
+        if (Form.CredentialsHost != null && host != Form.CredentialsHost)
+        {
+            // Введённый вручную пароль также принадлежит предыдущему сайту.
+            Form.Login = Form.Password = string.Empty;
+            Form.CredentialsAutoFilled = false;
+            Form.CredentialsHost = null;
+        }
         if (host == "litnet.com")
         {
             Form.Login = Form.Password = string.Empty;
@@ -501,6 +517,7 @@
         }
 
         var credential = await Credentials.GetAsync(host);
+        if (host != CurrentHost) return;
         Form.CredentialsHost = host;
         if (credential != null)
         {
@@ -547,6 +564,7 @@
         var url = Formatting.ParseUrls(Form.Urls).FirstOrDefault();
         _hostKnown = url != null;
         _comic = FormatSupport.IsComic(url);
+        _audio = FormatSupport.IsAudio(url);
 
         if (url != _formatUrl)
         {
@@ -567,7 +585,7 @@
     /// <summary>Ручной выбор — только для текущей ссылки; формат по умолчанию задаётся в настройках.</summary>
     private void PickFormat(string format)
     {
-        _format = FormatSupport.Fit(format, _comic);
+        _format = FormatSupport.Fit(format, _comic, _audio);
         _manual = true;
     }
 
@@ -621,7 +639,7 @@
         }
 
         int? start = null, end = null;
-        if (!Form.RangeByName)
+        if (!Form.RangeByName && !urls.All(FormatSupport.IsAudio))
         {
             if (!string.IsNullOrWhiteSpace(Form.StartNum))
             {
@@ -647,11 +665,12 @@
         }
 
         var hasLogin = CurrentHost != "litnet.com" && !string.IsNullOrWhiteSpace(Form.Login) && !string.IsNullOrWhiteSpace(Form.Password);
-        if (hasLogin && Form.RememberCredentials && CurrentHost != null)
+        if (hasLogin && !Form.CredentialsAutoFilled && Form.RememberCredentials && CurrentHost != null)
         {
             if (await Credentials.SaveAsync(CurrentHost, new SiteCredential(Form.Login.Trim(), Form.Password)))
             {
                 Form.CredentialsHost = CurrentHost;
+                Form.CredentialsAutoFilled = true;
             }
             // Ошибка сохранения не мешает скачать книгу с уже введёнными логином и паролем.
         }
@@ -665,10 +684,11 @@
             Formats = [_format],
             // Ручной выбор относится только к текущей ссылке; остальные получают свой формат по сайту.
             FormatByUrl = urls.ToDictionary(u => u, u => _manual && u == _formatUrl
-                ? FormatSupport.Fit(_format, FormatSupport.IsComic(u))
+                ? FormatSupport.Fit(_format, FormatSupport.IsComic(u), FormatSupport.IsAudio(u))
                 : FormatSupport.ForUrl(u, Settings.TextFormat)),
-            Login = hasLogin ? Form.Login : null,
-            Password = hasLogin ? Form.Password : null,
+            Login = hasLogin && !Form.CredentialsAutoFilled ? Form.Login : null,
+            Password = hasLogin && !Form.CredentialsAutoFilled ? Form.Password : null,
+            CredentialHost = CurrentHost,
             // Для CBZ «без картинок» не применяется (см. DownloadManager.BuildOptions) — архив вышел бы пустым
             NoImage = !Settings.Images,
             Start = start,
@@ -723,10 +743,21 @@
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
 
+    private void OnCredentialsChanged() => InvokeAsync(async () =>
+    {
+        if (Form.CredentialsAutoFilled)
+        {
+            Form.CredentialsHost = null;
+            await OnUrlsChanged();
+        }
+        StateHasChanged();
+    });
+
     public void Dispose()
     {
         Downloads.Changed -= OnChanged;
         LitnetAuth.Changed -= OnChanged;
+        Credentials.Changed -= OnCredentialsChanged;
         SharedLinkInbox.Arrived -= OnSharedLink;
     }
 }

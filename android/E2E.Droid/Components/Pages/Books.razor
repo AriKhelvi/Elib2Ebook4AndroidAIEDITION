@@ -106,7 +106,7 @@
         var book = record.Files.FirstOrDefault(f => f.IsBook);
         if (book != null)
         {
-            parts.Add(book.Extension.ToUpperInvariant());
+            parts.Add(record.IsAudio ? "Аудио ZIP" : book.Extension.ToUpperInvariant());
             parts.Add(Formatting.Size(book.Size));
         }
 

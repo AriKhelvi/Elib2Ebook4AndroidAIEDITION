@@ -25,6 +25,9 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
     private readonly Func<HttpClient> _clientFactory;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly CredentialStore _legacyCredentials;
+    private readonly CredentialStore _accounts;
+    private readonly Dictionary<string, ILitnetSessionProvider> _accountProviders = [];
+    public string SelectedAccountId { get; private set; }
     private readonly SemaphoreSlim _gate = new(1, 1);
     private LitnetOAuthSession _session;
     private bool _loaded;
@@ -39,7 +42,8 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
     private DateTimeOffset _refreshNotBefore;
 
     public LitnetAuthService(ISecureStorage secureStorage, IPreferences preferences, ILitnetAuthorizationBrowser browser,
-        Func<HttpClient> clientFactory = null, Func<DateTimeOffset> utcNow = null, CredentialStore legacyCredentials = null)
+        Func<HttpClient> clientFactory = null, Func<DateTimeOffset> utcNow = null, CredentialStore legacyCredentials = null,
+        CredentialStore accounts = null)
     {
         _storage = secureStorage;
         _preferences = preferences;
@@ -47,6 +51,7 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
         _clientFactory = clientFactory ?? CreateHttpClient;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _legacyCredentials = legacyCredentials;
+        _accounts = accounts;
     }
 
     public event Action Changed;
@@ -65,6 +70,8 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
 
     public async Task<BrowserAuthSession> GetAsync(string rejectedToken, CancellationToken ct)
     {
+        if (_accounts != null)
+            return await (await CaptureAsync(ct)).GetAsync(rejectedToken, ct).ConfigureAwait(false);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -151,13 +158,21 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
                 if (version != _version) throw new OperationCanceledException("Попытка входа Litnet отменена.", login.Token);
                 login.Token.ThrowIfCancellationRequested();
                 // Старый аккаунт остаётся доступным, пока новый вход не сохранён успешно.
-                await PersistAsync(session).ConfigureAwait(false);
+                if (_accounts == null) await PersistAsync(session).ConfigureAwait(false);
+                else
+                {
+                    var account = await _accounts.SaveAccountAsync("litnet.com", new(null, null, ToSiteSession(session)),
+                        $"Litnet {(await _accounts.GetAccountsAsync("litnet.com")).Count(account => account.Credential.Session?.Kind == "litnet") + 1}");
+                    if (account == null) throw new LitnetAuthStorageException("Не удалось сохранить вход Litnet. Повторите после разблокировки устройства.");
+                    SelectedAccountId = account.Id;
+                    await RemoveLegacyPasswordsAsync();
+                }
                 _session = session;
                 _loaded = true;
                 _pendingPersistence = false;
                 _removeFailed = false;
                 ClearRefreshFailure();
-                TryRemoveLegacyCredentials();
+                if (_accounts == null) TryRemoveLegacyCredentials();
             }
             finally { _gate.Release(); }
         }
@@ -183,6 +198,15 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
         {
             ++_version;
             _activeLogin?.Cancel();
+            if (_accounts != null)
+            {
+                await LoadAsync();
+                if (SelectedAccountId != null && !await _accounts.RemoveAccountAsync("litnet.com", SelectedAccountId))
+                    throw new LitnetAuthStorageException("Не удалось удалить аккаунт Litnet. Разблокируйте устройство и повторите выход.");
+                _session = null;
+                SelectedAccountId = null;
+                return;
+            }
             ClearUnderLock();
             if (_legacyCleanupWarning != null) TryRemoveLegacyCredentials();
         }
@@ -198,6 +222,7 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (_accounts != null) { await RemoveLegacyPasswordsAsync(); return; }
             if (_session != null || _legacyCleanupWarning != null) TryRemoveLegacyCredentials();
         }
         finally { _gate.Release(); Changed?.Invoke(); }
@@ -205,6 +230,29 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
 
     private async Task LoadAsync()
     {
+        if (_accounts != null)
+        {
+            if (!await _accounts.HasAccountsDocumentAsync("litnet.com"))
+            {
+                // Старый OAuth-сеанс переносится один раз и удаляется только после подтверждённой записи.
+                var old = await _storage.GetAsync(SessionKey);
+                if (old != null)
+                {
+                    var migrated = JsonSerializer.Deserialize<LitnetOAuthSession>(old);
+                    if (migrated == null || string.IsNullOrWhiteSpace(migrated.AccessToken) || string.IsNullOrWhiteSpace(migrated.RefreshToken)
+                        || string.IsNullOrWhiteSpace(migrated.DeviceId)) throw new LitnetAuthStorageException("Не удалось прочитать прежний вход Litnet.");
+                    if (await _accounts.SaveAccountAsync("litnet.com", new(null, null, ToSiteSession(migrated)), "Litnet") == null)
+                        throw new LitnetAuthStorageException("Не удалось перенести вход Litnet. Повторите после разблокировки устройства.");
+                    _storage.Remove(SessionKey);
+                    await RemoveLegacyPasswordsAsync();
+                }
+            }
+            var active = await _accounts.GetActiveAccountAsync("litnet.com");
+            SelectedAccountId = active?.Credential.Session?.Kind == "litnet" ? active.Id : null;
+            _session = SelectedAccountId == null || string.IsNullOrWhiteSpace(active.Credential.Session.AccessToken)
+                ? null : FromSiteSession(active.Credential.Session);
+            return;
+        }
         if (_loaded) return;
         try
         {
@@ -221,6 +269,80 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
         {
             throw new LitnetAuthStorageException("Не удалось прочитать сеанс Litnet из защищённого хранилища. Разблокируйте устройство или выполните вход заново.");
         }
+    }
+
+    public async Task<IReadOnlyList<SiteAccount>> GetAccountsAsync()
+        => _accounts == null ? [] : (await _accounts.GetAccountsAsync("litnet.com"))
+            .Where(item => item.Credential.Session?.Kind == "litnet").ToArray();
+
+    public async Task SelectAccountAsync(string accountId, CancellationToken ct = default)
+    {
+        if (_accounts == null) return;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var account = await _accounts.GetAccountAsync("litnet.com", accountId);
+            if (accountId != null && account?.Credential.Session?.Kind != "litnet" || !await _accounts.SetActiveAsync("litnet.com", accountId))
+                throw new LitnetAuthStorageException("Не удалось выбрать аккаунт Litnet.");
+            await LoadAsync();
+        }
+        finally { _gate.Release(); Changed?.Invoke(); }
+    }
+
+    public async Task<ILitnetSessionProvider> CaptureAsync(CancellationToken ct = default)
+    {
+        if (_accounts == null) return this;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await LoadAsync();
+            return SelectedAccountId == null ? new EmptySessionProvider() : ProviderFor(SelectedAccountId);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<ILitnetSessionProvider> CaptureAccountAsync(string accountId, CancellationToken ct = default)
+    {
+        if (_accounts == null) return this;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var account = await _accounts.GetAccountAsync("litnet.com", accountId);
+            if (account?.Credential.Session?.Kind != "litnet")
+                throw new InvalidOperationException("Выбранный аккаунт Litnet удалён. Выберите аккаунт и запустите скачивание заново.");
+            if (string.IsNullOrWhiteSpace(account.Credential.Session.AccessToken))
+                throw new InvalidOperationException("Сеанс выбранного аккаунта Litnet истёк. Войдите в него заново.");
+            return ProviderFor(accountId);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private ILitnetSessionProvider ProviderFor(string id)
+    {
+        if (!_accountProviders.TryGetValue(id, out var provider))
+            _accountProviders[id] = provider = new LitnetAccountSessionProvider(_accounts, id, _clientFactory, _utcNow);
+        return provider;
+    }
+
+    private async Task RemoveLegacyPasswordsAsync()
+    {
+        _legacyCleanupWarning = null;
+        foreach (var account in await _accounts.GetAccountsAsync("litnet.com"))
+            if (account.Credential.Session == null && !await _accounts.RemoveAccountAsync("litnet.com", account.Id))
+                _legacyCleanupWarning = "Старый пароль Litnet пока не удалён. Повторите выход после разблокировки устройства.";
+        if (!_accounts.RemoveLegacy("litnet.com")) _legacyCleanupWarning = "Старый пароль Litnet пока не удалён.";
+        try { _storage.Remove(SessionKey); } catch { _legacyCleanupWarning = "Прежний сеанс Litnet пока не удалён из хранилища."; }
+    }
+
+    internal static SiteSession ToSiteSession(LitnetOAuthSession session)
+        => new("litnet", session.AccessToken, session.RefreshToken, session.DeviceId, session.ExpiresAtUtc);
+    internal static LitnetOAuthSession FromSiteSession(SiteSession session)
+        => new(session.AccessToken, session.RefreshToken, session.DeviceId, session.ExpiresAtUtc);
+
+    private sealed class EmptySessionProvider : ILitnetSessionProvider
+    {
+        public Task<BrowserAuthSession> GetAsync(string rejectedToken, CancellationToken cancellationToken)
+            => Task.FromResult<BrowserAuthSession>(null);
     }
 
     private async Task PersistAsync(LitnetOAuthSession session)

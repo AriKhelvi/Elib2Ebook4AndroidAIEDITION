@@ -440,6 +440,123 @@ public sealed class LitnetAuthServiceTests
     private static Uri SuccessfulCallback(LitnetAuthorizationRequest request) => new(
         LitnetOAuth.RedirectUri + "?code=browser-code&state=" + Uri.EscapeDataString(request.State));
 
+    [Fact]
+    public async Task MultipleAccountsMigratesLegacySessionOnceAndDeletedAccountStaysDeleted()
+    {
+        var fixture = new Fixture();
+        fixture.Seed();
+        var service = fixture.MultipleAccountsService();
+        await service.InitializeAsync();
+        var migrated = Assert.Single(await fixture.Accounts.GetAccountsAsync("litnet.com"));
+        Assert.Equal("access-old", migrated.Credential.Session.AccessToken);
+        Assert.False(fixture.Storage.Values.ContainsKey(SessionKey));
+        await service.SignOutAsync();
+        fixture.Seed(); // Неудалённая копия старой схемы не должна воскресить удалённый аккаунт.
+        await fixture.MultipleAccountsService().InitializeAsync();
+        Assert.Empty(await fixture.Accounts.GetAccountsAsync("litnet.com"));
+        Assert.Empty(fixture.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task CapturedAccountRemainsSelectedForDownloadWhileUiSwitchesToAnother()
+    {
+        var fixture = new Fixture();
+        fixture.Seed();
+        var service = fixture.MultipleAccountsService();
+        var captured = await service.CaptureAsync(CancellationToken.None);
+        await service.SignInAsync();
+        Assert.Equal(2, (await service.GetAccountsAsync()).Count);
+        Assert.Equal("access-new", (await service.GetAsync(null, CancellationToken.None)).AccessToken);
+        Assert.Equal("access-old", (await captured.GetAsync(null, CancellationToken.None)).AccessToken);
+        Assert.NotEqual(service.SelectedAccountId, captured.AccountId);
+        Assert.Single(fixture.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task CapturedAccountRefreshDoesNotChangeActiveAccountAndDeletionIsExplicitError()
+    {
+        var fixture = new Fixture();
+        fixture.Seed();
+        var service = fixture.MultipleAccountsService();
+        var captured = await service.CaptureAsync(CancellationToken.None);
+        await service.SignInAsync();
+        var active = service.SelectedAccountId;
+        Assert.Equal("access-new", (await captured.GetAsync("access-old", CancellationToken.None)).AccessToken);
+        Assert.Equal(active, (await fixture.Accounts.GetActiveAccountAsync("litnet.com")).Id);
+        Assert.Equal("refresh-new", (await fixture.Accounts.GetAccountAsync("litnet.com", captured.AccountId)).Credential.Session.RefreshToken);
+        await fixture.Accounts.RemoveAccountAsync("litnet.com", captured.AccountId);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => captured.GetAsync(null, CancellationToken.None));
+        Assert.Contains("удалён", error.Message);
+    }
+
+    [Fact]
+    public async Task InvalidRefreshPreservesNamedAccountButClearsSessionWithoutRetry()
+    {
+        var fixture = new Fixture();
+        fixture.Seed();
+        var service = fixture.MultipleAccountsService();
+        var captured = await service.CaptureAsync(CancellationToken.None);
+        fixture.Handler.Respond = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => captured.GetAsync("access-old", CancellationToken.None));
+        var account = Assert.Single(await fixture.Accounts.GetAccountsAsync("litnet.com"));
+        Assert.Equal(captured.AccountId, account.Id);
+        Assert.Equal("Litnet", account.Name);
+        Assert.Null(account.Credential.Session.AccessToken);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => captured.GetAsync(null, CancellationToken.None));
+        Assert.Single(fixture.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task CapturedAnonymousSessionDoesNotPickUpLaterLogin()
+    {
+        var fixture = new Fixture();
+        var service = fixture.MultipleAccountsService();
+        var captured = await service.CaptureAsync(CancellationToken.None);
+        await service.SignInAsync();
+        Assert.Null(await captured.GetAsync(null, CancellationToken.None));
+        Assert.Null(captured.AccountId);
+    }
+
+    [Fact]
+    public async Task LateRefreshCannotOverwriteRepeatedBrowserLoginForSameAccount()
+    {
+        var fixture = new Fixture();
+        fixture.Seed();
+        var service = fixture.MultipleAccountsService();
+        var captured = await service.CaptureAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Handler.Respond = async (request, ct) =>
+        {
+            if (request.RequestUri.AbsoluteUri != LitnetOAuth.RefreshEndpoint) return TokenResponse();
+            entered.SetResult();
+            await release.Task.WaitAsync(ct);
+            return new(HttpStatusCode.OK) { Content = new StringContent("{\"internal\":{\"access_token\":\"late-refresh\",\"refresh_token\":\"late-refresh-secret\",\"expires_in\":3600}}") };
+        };
+        var refreshing = captured.GetAsync("access-old", CancellationToken.None);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var account = await fixture.Accounts.GetAccountAsync("litnet.com", captured.AccountId);
+        await fixture.Accounts.SaveAccountAsync("litnet.com", account.Credential with
+            { Session = new("litnet", "access-new", "refresh-new", "0123456789abcdef", Now.AddHours(1)) }, accountId: captured.AccountId);
+        release.SetResult();
+        Assert.Equal("access-new", (await refreshing).AccessToken);
+        var stored = Assert.Single(await fixture.Accounts.GetAccountsAsync("litnet.com"));
+        Assert.Equal(captured.AccountId, stored.Id);
+        Assert.Equal("access-new", stored.Credential.Session.AccessToken);
+    }
+
+    [Fact]
+    public async Task GuestSelectionKeepsAccountsWithoutUsingTheirSession()
+    {
+        var fixture = new Fixture();
+        fixture.Seed();
+        var service = fixture.MultipleAccountsService();
+        await service.InitializeAsync();
+        await service.SelectAccountAsync(null);
+        Assert.Null(await service.GetAsync(null, CancellationToken.None));
+        Assert.Single(await fixture.Accounts.GetAccountsAsync("litnet.com"));
+    }
+
     private static HttpResponseMessage TokenResponse() => new(HttpStatusCode.OK)
     {
         Content = new StringContent("{\"internal\":{\"access_token\":\"access-new\",\"refresh_token\":\"refresh-new\",\"expires_in\":3600}}", Encoding.UTF8, "application/json")
@@ -452,6 +569,10 @@ public sealed class LitnetAuthServiceTests
         public readonly FakeBrowser Browser = new();
         public readonly FakeHandler Handler = new();
         public DateTimeOffset UtcNow = Now;
+        private CredentialStore _accounts;
+        public CredentialStore Accounts => _accounts ??= new(Storage, Preferences, new ToastService());
+        public LitnetAuthService MultipleAccountsService() => new(Storage, Preferences, Browser,
+            () => new HttpClient(Handler, disposeHandler: false), () => UtcNow, Accounts, Accounts);
         public LitnetAuthService Service(bool cleanLegacy = false) => new(Storage, Preferences, Browser,
             () => new HttpClient(Handler, disposeHandler: false), () => UtcNow,
             cleanLegacy ? new CredentialStore(Storage, Preferences, new ToastService()) : null);

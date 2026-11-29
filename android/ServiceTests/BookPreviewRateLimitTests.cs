@@ -32,6 +32,19 @@ public sealed class BookPreviewRateLimitTests
     }
 
     [Fact]
+    public async Task Boovell418PreviewDoesNotFallBackToAnotherDownload()
+    {
+        var options = new Options { Additional = true };
+        using var getter = Create(options, (HttpStatusCode)418);
+        getter.PreviewFailure = new SiteRequestLimitException("boovell.ru", (HttpStatusCode)418, TimeSpan.FromMinutes(30));
+        var error = await Assert.ThrowsAsync<SiteRequestLimitException>(() => Preview(getter, options));
+        Assert.Equal((HttpStatusCode)418, error.StatusCode);
+        Assert.Equal(1, getter.Calls);
+        Assert.False(options.NoChapters);
+        Assert.True(options.Additional);
+    }
+
+    [Fact]
     public async Task MissingOptionalPreviewStillAllowsFullGet()
     {
         var options = new Options { Additional = true };
@@ -57,6 +70,7 @@ public sealed class BookPreviewRateLimitTests
     {
         protected override Uri SystemUrl => new("https://example.test");
         public HttpStatusCode Status { get; init; }
+        public Exception PreviewFailure { get; set; }
         public int Calls { get; private set; }
         public override Task<Book> Get(Uri url)
         {
@@ -64,7 +78,7 @@ public sealed class BookPreviewRateLimitTests
             if (Config.Options.NoChapters)
             {
                 Assert.False(Config.Options.Additional);
-                return Task.FromException<Book>(new HttpRequestException("HTTP " + (int)Status, null, Status));
+                return Task.FromException<Book>(PreviewFailure ?? new HttpRequestException("HTTP " + (int)Status, null, Status));
             }
             return Task.FromResult(new Book(url) { Title = "Книга" });
         }

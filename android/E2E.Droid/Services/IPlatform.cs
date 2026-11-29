@@ -89,6 +89,11 @@ public interface IPlatformServices
     /// </summary>
     IReadOnlyList<KeyValuePair<string, string>> DescribeDevice();
 
+    NetworkSnapshot DescribeNetwork() => NetworkSnapshot.Unknown;
+
+    /// <summary>Изменения сети приложения; отсутствие наблюдения не мешает снимку на старте/ошибке.</summary>
+    IDisposable ObserveNetwork(Action changed) => null;
+
     /// <summary>Работает ли сейчас foreground-сервис (вызвал startForeground и не остановлен).</summary>
     bool IsBackgroundWorkRunning { get; }
 

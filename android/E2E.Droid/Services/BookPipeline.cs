@@ -101,6 +101,8 @@ public sealed record BookInfo(
     string LastChapter,
     byte[] Cover)
 {
+    public bool IsAudio { get; init; }
+    public int AudioTracks { get; init; }
     /// <summary>Аннотации бывают огромными (с картинками и стихами) — в историю кладём не больше этого.</summary>
     private const int MaxAnnotation = 8000;
 
@@ -126,7 +128,11 @@ public sealed record BookInfo(
             annotation,
             chapters.Count,
             chapters.LastOrDefault()?.Title,
-            book.Cover?.Content is { Length: > 0 } cover ? cover : null);
+            book.Cover?.Content is { Length: > 0 } cover ? cover : null)
+        {
+            IsAudio = book.ContentKind == BookContentKind.Audio,
+            AudioTracks = book.AudioTracks?.Count ?? 0
+        };
     }
 }
 
@@ -185,20 +191,35 @@ public static class BookPipeline
     /// </param>
     /// <param name="ct">Отмена. Ядро токен не принимает, поэтому отмена реализована через закрытие HttpClient.</param>
     /// <exception cref="OperationCanceledException">Если загрузку отменили.</exception>
-    public static async Task<BookJobResult> RunAsync(Options options, ILogger logger, Action<BookPreview> onPreview, CancellationToken ct)
+    public static async Task<BookJobResult> RunAsync(Options options, ILogger logger, Action<BookPreview> onPreview, CancellationToken ct,
+        SiteMirrorRoute mirrorRoute = null, bool mirrorSelectionCaptured = false)
     {
         NormalizeAdditionalTypes(options);
         Directory.CreateDirectory(options.SavePath);
         Directory.CreateDirectory(options.TempPath);
 
         var url = options.Url.First().AsUri();
+        if (!mirrorSelectionCaptured) mirrorRoute ??= GetterResolver.ResolveMirror(url);
+        if (mirrorRoute != null)
+        {
+            url = mirrorRoute.Canonicalize(url);
+            options.Url = [url.AbsoluteUri];
+            logger.LogInformation("Выбрано зеркало {Mirror} для {Site}; вход {Auth}", mirrorRoute.MirrorOrigin.IdnHost,
+                mirrorRoute.CanonicalOrigin.IdnHost, mirrorRoute.TrustCredentials ? "разрешён пользователем" : "отключён");
+            if (!mirrorRoute.TrustCredentials)
+            {
+                options.Login = options.Password = null;
+                options.SiteSession = null;
+                options.LitnetSessionProvider = null;
+            }
+        }
         // Проверяем до загрузчика: старая запись или прямой вызов не должны обходить ограничения формы.
         options.Format = FormatSupport.ForDownload(url.AbsoluteUri, options.Format);
         if (FormatSupport.IsComic(url.AbsoluteUri)) options.NoImage = false;
 
         // Стандартная конфигурация ядра: HttpClient с CookieContainer, распаковкой gzip/brotli,
         // прокси из настроек и таймаутом options.Timeout (ВАЖНО: 0 в Options = ошибка, задаём явно)
-        var config = BookGetterConfig.GetDefault(options, logger);
+        var config = BookGetterConfig.GetDefault(options, logger, mirrorRoute);
         config.CancellationToken = ct;
         MangaDownloadLimit.Apply(config, url);
 
@@ -251,18 +272,25 @@ public static class BookPipeline
             Stage("скачивание книги");
             using var book = await getter.Get(url);
             ct.ThrowIfCancellationRequested();
-            Stage("проверка полученных глав");
+            if (book.ContentKind == BookContentKind.Audio)
+            {
+                // Числовой URL ЛитРес раскрывает тип издания только после получения карточки.
+                // Аудиокнигу никогда не превращаем в пустой EPUB/FB2 или россыпь дополнений.
+                options.Format = [AudioZipBuilder.Format];
+                onPreview?.Invoke(BookPreview.From(book));
+            }
+            Stage("проверка полученных данных");
             if (!options.NoChapters) CheckDownloadedContent(book, logger);
 
             // Один и тот же Book собирается во все выбранные форматы; файлы пишутся в options.SavePath
             foreach (var format in options.Format)
             {
                 Stage("сборка " + format);
-                await BuilderProvider.Get(format, options, logger).Build(book);
+                await BuilderProvider.Get(format, options, logger, ct).Build(book);
                 ct.ThrowIfCancellationRequested();
             }
 
-            if (options.Additional)
+            if (options.Additional && book.ContentKind != BookContentKind.Audio)
             {
                 Stage("дополнительные файлы");
                 // Дополнительные файлы кладутся в подпапку «Автор - Название/…»
@@ -296,6 +324,12 @@ public static class BookPipeline
     /// <summary>Возвращённые пустые главы не должны исчезать без предупреждения.</summary>
     internal static void CheckDownloadedContent(Book book, ILogger logger)
     {
+        if (book.ContentKind == BookContentKind.Audio)
+        {
+            AudioFiles.ValidateTracks(book);
+            logger.LogInformation("Аудиокнига: получено {Tracks} треков; готовлю архив ZIP", book.AudioTracks.Count);
+            return;
+        }
         var chapters = book.Chapters.ToList();
         var missing = chapters.Where(c => !c.IsValid && !c.Images.Any()).ToList();
         logger.LogDebug("Книга: глав получено={Total}; пустых без иллюстраций={Missing}; обложка={Cover}", chapters.Count, missing.Count, book.Cover != null);

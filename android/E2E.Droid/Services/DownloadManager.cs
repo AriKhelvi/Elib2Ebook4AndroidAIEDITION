@@ -25,7 +25,10 @@ namespace E2E.Droid.Services;
 /// <summary>Получение или обновление входа Litnet из защищённого хранилища приложения.</summary>
 public interface ILitnetSessionProvider
 {
+    string AccountId => null;
     Task<BrowserAuthSession> GetAsync(string rejectedToken, CancellationToken cancellationToken);
+    Task<ILitnetSessionProvider> CaptureAsync(CancellationToken cancellationToken) => Task.FromResult(this);
+    Task<ILitnetSessionProvider> CaptureAccountAsync(string accountId, CancellationToken cancellationToken) => CaptureAsync(cancellationToken);
 }
 
 /// <summary>Что скачивать — собирается из формы на главном экране.</summary>
@@ -44,11 +47,22 @@ public sealed class DownloadRequest
     public IReadOnlyDictionary<string, string> FormatByUrl { get; init; }
 
     public IReadOnlyList<string> FormatsFor(string url)
-        => FormatSupport.ForDownload(url,
+        => FormatSupport.ForDownload(CanonicalUrl(url),
             FormatByUrl != null && FormatByUrl.TryGetValue(url, out var format) ? [format] : Formats);
 
-    public string Login { get; init; }
-    public string Password { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] internal IReadOnlyDictionary<string, SiteMirrorRoute> MirrorByUrl { get; init; }
+    internal string CanonicalUrl(string url) => MirrorByUrl != null
+        ? (MirrorByUrl.GetValueOrDefault(url)?.Canonicalize(new Uri(url)).AbsoluteUri ?? url)
+        : SiteMirrorRegistry.Shared.Canonicalize(new Uri(url)).AbsoluteUri;
+    internal string SiteHostFor(string url) => GetterResolver.SiteHost(new Uri(CanonicalUrl(url)));
+
+    [System.Text.Json.Serialization.JsonIgnore] public string Login { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string Password { get; init; }
+    /// <summary>Ручной вход относится только к этому сайту, а не ко всем ссылкам задания.</summary>
+    public string CredentialHost { get; init; }
+    public IReadOnlyDictionary<string, string> AccountIdByHost { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] internal IReadOnlyDictionary<string, SiteAccount> AccountSnapshots { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] internal ILitnetSessionProvider CapturedLitnet { get; init; }
 
     /// <summary>«Скачать без картинок» (--no-image). Для CBZ не применяется — там нужны именно картинки.</summary>
     public bool NoImage { get; init; }
@@ -85,7 +99,8 @@ public sealed class DownloadManager(
     IPlatformServices platform,
     HistoryStore history,
     ToastService toasts,
-    ILitnetSessionProvider litnetSessions = null)
+    ILitnetSessionProvider litnetSessions = null,
+    CredentialStore credentials = null)
 {
     /// <summary>Журнал ограничен, чтобы книга на тысячу глав не съела память.</summary>
     private const int MaxLogLines = 3000;
@@ -160,6 +175,7 @@ public sealed class DownloadManager(
     /// Общего числа глав ядро не сообщает, поэтому полоса прогресса бегущая, а рядом — этот счётчик.
     /// </summary>
     public int ChaptersLoaded => Volatile.Read(ref _job.Chapters);
+    public int AudioTracksLoaded => Volatile.Read(ref _job.AudioTracks);
 
     public int Total => _job.Request.Urls.Count;
 
@@ -232,6 +248,13 @@ public sealed class DownloadManager(
             // Android 13+: без разрешения не будет видно прогресса в шторке (сама загрузка всё равно пойдёт)
             await platform.RequestNotificationPermissionAsync();
 
+            try { request = await CaptureAccountsAsync(request); }
+            catch (Exception error)
+            {
+                toasts.Show(LogText.Clean(error is LitnetAuthStorageException ? error.Message :
+                    "Не удалось выбрать сохранённый аккаунт. Проверьте вход в настройках."), ToastKind.Error, 8);
+                return false;
+            }
             var job = new Job(request) { Debug = settings.DebugLog };
             lock (_sync)
             {
@@ -394,6 +417,7 @@ public sealed class DownloadManager(
     /// <summary>Фоновая часть задания. Что бы ни случилось, заканчивается Finish — «вечного» скачивания не будет.</summary>
     private async Task RunAsync(Job job)
     {
+        using var network = job.Debug ? new NetworkDiagnostics(platform, line => DebugLine(job, line)) : null;
         // «Подробный журнал»: каждая проверка сертификата — строкой в журнал этого задания
         Action<string> tlsTrace = line => DebugLine(job, "TLS " + line);
         if (job.Debug)
@@ -462,13 +486,14 @@ public sealed class DownloadManager(
             job.Current = i + 1;
             SetPreview(job, null);
             Interlocked.Exchange(ref job.Chapters, 0);
+            Interlocked.Exchange(ref job.AudioTracks, 0);
 
             // Карточка именно этой книги — для записи о неудаче (в job.Preview её может сменить следующая)
             BookPreview preview = null;
 
             try
             {
-                if (rateLimits.TryGetReason(url, out var reason))
+                if (rateLimits.TryGetReason(request.CanonicalUrl(url), out var reason))
                 {
                     lock (job.Errors) job.Errors.Add(LogText.Clean($"{url}: {reason}"));
                     Write(job, $"{url}: {reason}");
@@ -491,12 +516,15 @@ public sealed class DownloadManager(
                         if (job.Warnings.Count < 50) job.Warnings.Add(LogText.Clean($"{url}: {line}"));
                     }
                 }, debug: job.Debug ? line => DebugLine(job, line) : null);
-                await ChapterTextCache.MigrateAsync(Path.Combine(FileSystem.CacheDirectory, "chapter-cache"),
-                    options.ChapterCachePath, logger, ct);
+                if (options.ChapterCachePath == Path.Combine(FileSystem.AppDataDirectory, "chapter-cache"))
+                    await ChapterTextCache.MigrateAsync(Path.Combine(FileSystem.CacheDirectory, "chapter-cache"),
+                        options.ChapterCachePath, logger, ct);
                 DebugLine(job, $"Параметры ядра: формат {string.Join(",", options.Format)}, главы {options.Start?.ToString() ?? "-"}..{options.End?.ToString() ?? "-"}" +
                                $" ({options.StartName ?? "-"}..{options.EndName ?? "-"}), без картинок {options.NoImage}, обложка {options.Cover}, " +
                                $"доп. файлы {options.Additional} [{string.Join(",", options.AdditionalTypes ?? [])}], таймаут {options.Timeout} с, " +
                                $"режим задержки {options.DelayMode}, своя задержка {options.CustomDelaySeconds} с, прокси {DiagnosticsRunner.MaskProxy(options.Proxy)}, логин {(options.Login != null ? "задан" : "нет")}");
+                DebugLine(job, $"Способ входа: {(options.LitnetSessionProvider != null ? "браузер Litnet" : options.SiteSession?.Kind ?? (options.Login != null ? "логин и пароль" : "без входа"))}; " +
+                    $"аккаунт зафиксирован на старте: {request.AccountSnapshots?.ContainsKey(request.SiteHostFor(url)) == true}");
                 var stage = System.Diagnostics.Stopwatch.StartNew();
 
                 var result = await BookPipeline.RunAsync(options, logger, p =>
@@ -509,11 +537,11 @@ public sealed class DownloadManager(
                         SetPreview(job, p);
                         NotifyChanged();
                     }
-                }, ct);
+                }, ct, request.MirrorByUrl?.GetValueOrDefault(url), mirrorSelectionCaptured: request.MirrorByUrl != null);
 
                 // Отменили, пока ядро работало: сохранять уже нечего
                 ct.ThrowIfCancellationRequested();
-                DebugLine(job, $"Ядро закончило за {stage.ElapsedMilliseconds} мс: глав {result.Info.Chapters}, последняя «{result.Info.LastChapter}», " +
+                DebugLine(job, $"Ядро закончило за {stage.ElapsedMilliseconds} мс: глав {result.Info.Chapters}, аудиотреков {result.Info.AudioTracks}, последняя «{result.Info.LastChapter}», " +
                                $"файлов {result.Files.Count}: {string.Join("; ", result.Files.Select(f => $"{Path.GetRelativePath(result.OutputDir, f)} {new FileInfo(f).Length} байт"))}");
                 stage.Restart();
 
@@ -579,8 +607,10 @@ public sealed class DownloadManager(
                     return; // после отмены ядро падает с чем угодно — это не ошибка книги
                 }
 
+                if (job.Debug)
+                    NetworkDiagnostics.WriteSnapshot(platform, line => DebugLine(job, line), "ошибка скачивания");
                 // Другие сайты продолжаются, но после 429 новые книги того же сайта не запрашиваем.
-                rateLimits.Record(url, ex);
+                    rateLimits.Record(request.CanonicalUrl(url), ex);
                 // TaskCanceledException без отмены = сработал таймаут HttpClient;
                 // AuthenticationException внутри = сертификат сайта не прошёл проверку (см. CertificatePolicy).
                 var message = ex is TaskCanceledException
@@ -756,9 +786,18 @@ public sealed class DownloadManager(
     /// </summary>
     private Options BuildOptions(DownloadRequest request, string url, string workDir)
     {
-        var browserLogin = Uri.TryCreate(url, UriKind.Absolute, out var parsedUrl) &&
-            (parsedUrl.IdnHost.Equals("litnet.com", StringComparison.OrdinalIgnoreCase) ||
-             parsedUrl.IdnHost.Equals("www.litnet.com", StringComparison.OrdinalIgnoreCase)) && litnetSessions != null;
+        var host = request.SiteHostFor(url);
+        var mirror = request.MirrorByUrl?.GetValueOrDefault(url);
+        var selected = request.AccountSnapshots?.GetValueOrDefault(host);
+        var provider = request.AccountSnapshots != null ? request.CapturedLitnet : litnetSessions;
+        var browserLogin = host == "litnet.com" && provider != null && mirror?.TrustCredentials != false;
+        var manualHost = request.CredentialHost ?? (request.Urls.Count > 0 ? request.SiteHostFor(request.Urls[0]) : null);
+        var manual = host == manualHost && !string.IsNullOrWhiteSpace(request.Login) && !string.IsNullOrWhiteSpace(request.Password);
+        var credential = manual ? new SiteCredential(request.Login, request.Password) : selected?.Credential;
+        if (mirror?.TrustCredentials == false) credential = null;
+        // Разделяем кэш даже при одинаковом адресе книги: права разных аккаунтов не смешиваются.
+        var accountKey = credential == null ? null : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(host + "\n" + (selected?.Id ?? credential.Login ?? credential.Session?.Kind))));
         var additionalTypes = settings.AdditionalTypes
             .Select(t => Enum.TryParse<AdditionalTypeEnum>(t, true, out var type) ? (AdditionalTypeEnum?)type : null)
             .Where(t => t.HasValue)
@@ -767,11 +806,13 @@ public sealed class DownloadManager(
 
         var options = new Options
         {
-            Url = [url],
+            Url = [request.CanonicalUrl(url)],
             Format = request.FormatsFor(url),
-            Login = browserLogin ? null : NullIfEmpty(request.Login),
-            Password = browserLogin ? null : NullIfEmpty(request.Password),
-            LitnetSessionProvider = browserLogin ? litnetSessions.GetAsync : null,
+            Login = browserLogin ? null : NullIfEmpty(credential?.Login),
+            Password = browserLogin ? null : credential?.Password,
+            SiteSession = browserLogin || credential?.Session == null ? null :
+                new SiteAuthSession(credential.Session.Kind, credential.Session.AccessToken, host),
+            LitnetSessionProvider = browserLogin ? provider.GetAsync : null,
             Proxy = NullIfEmpty(settings.Proxy),
             Timeout = settings.Timeout,
             Delay = settings.Delay,
@@ -786,8 +827,8 @@ public sealed class DownloadManager(
             Additional = settings.Additional,
             AdditionalTypes = additionalTypes,
             BookNamePattern = settings.BookNamePattern,
-            ChapterCachePath = Path.Combine(FileSystem.AppDataDirectory, "chapter-cache"),
-            AuthCachePath = Path.Combine(FileSystem.AppDataDirectory, "auth-cache"),
+            ChapterCachePath = Path.Combine(FileSystem.AppDataDirectory, "chapter-cache", accountKey ?? string.Empty),
+            AuthCachePath = Path.Combine(FileSystem.AppDataDirectory, "auth-cache", accountKey ?? string.Empty),
             SavePath = Path.Combine(workDir, "out"), // сюда билдеры пишут готовые файлы
             TempPath = Path.Combine(workDir, "tmp")  // сюда ядро складывает скачанные картинки
         };
@@ -795,11 +836,61 @@ public sealed class DownloadManager(
         return options;
     }
 
+    internal async Task<DownloadRequest> CaptureAccountsAsync(DownloadRequest request)
+    {
+        var mirrors = request.Urls.Distinct(StringComparer.Ordinal)
+            .ToDictionary(url => url, url => GetterResolver.ResolveMirror(new Uri(url)));
+        string Host(string url) => GetterResolver.SiteHost(mirrors[url]?.Canonicalize(new Uri(url)) ?? new Uri(url));
+        var accounts = new Dictionary<string, SiteAccount>(StringComparer.OrdinalIgnoreCase);
+        foreach (var host in request.Urls.Select(Host).Distinct())
+        {
+            var requestedId = request.AccountIdByHost?.GetValueOrDefault(host);
+            var account = credentials == null ? null : requestedId == null
+                ? await credentials.GetActiveAccountAsync(host)
+                : await credentials.GetAccountAsync(host, requestedId);
+            if (requestedId != null && account == null)
+                throw new InvalidOperationException("Сохранённый аккаунт удалён. Выберите аккаунт в настройках и запустите скачивание заново.");
+            if (account != null) accounts[host] = account;
+        }
+        ILitnetSessionProvider captured = null;
+        if (litnetSessions != null && request.Urls.Any(url => Host(url) == "litnet.com" && mirrors[url]?.TrustCredentials != false))
+        {
+            var id = request.AccountIdByHost?.GetValueOrDefault("litnet.com") ?? accounts.GetValueOrDefault("litnet.com")?.Id;
+            captured = id == null ? await litnetSessions.CaptureAsync(CancellationToken.None)
+                : await litnetSessions.CaptureAccountAsync(id, CancellationToken.None);
+            if (captured?.AccountId != null && credentials != null)
+            {
+                var account = await credentials.GetAccountAsync("litnet.com", captured.AccountId);
+                if (account == null) throw new InvalidOperationException("Выбранный аккаунт удалён.");
+                accounts["litnet.com"] = account;
+            }
+        }
+        var manualHost = request.CredentialHost ?? (request.Urls.Count > 0 ? Host(request.Urls[0]) : null);
+        if (manualHost != null && manualHost != "litnet.com" && !string.IsNullOrWhiteSpace(request.Login) && !string.IsNullOrWhiteSpace(request.Password))
+        {
+            var saved = accounts.GetValueOrDefault(manualHost)?.Credential;
+            if (saved?.Login != request.Login || saved?.Password != request.Password) accounts.Remove(manualHost);
+        }
+        return new DownloadRequest
+        {
+            Urls = request.Urls.ToArray(), Formats = request.Formats.ToArray(),
+            FormatByUrl = request.FormatByUrl?.ToDictionary(p => p.Key, p => p.Value),
+            Login = request.Login, Password = request.Password, CredentialHost = request.CredentialHost,
+            AccountIdByHost = request.AccountIdByHost?.ToDictionary(p => p.Key, p => p.Value),
+            AccountSnapshots = accounts, CapturedLitnet = captured, MirrorByUrl = mirrors,
+            NoImage = request.NoImage, Start = request.Start, End = request.End,
+            StartName = request.StartName, EndName = request.EndName
+        };
+    }
+
     private static BookRecord NewRecord(string url, DownloadRequest request) => new()
     {
         Url = url,
         Formats = request.FormatsFor(url).ToList(),
-        NoImage = request.NoImage
+        NoImage = request.NoImage,
+        AccountId = request.MirrorByUrl?.GetValueOrDefault(url)?.TrustCredentials == false ? null
+            : request.AccountSnapshots?.GetValueOrDefault(request.SiteHostFor(url))?.Id,
+        Start = request.Start, End = request.End, StartName = request.StartName, EndName = request.EndName
     };
 
     /// <summary>Сведения о скачанной книге — из того, что вернуло ядро.</summary>
@@ -814,6 +905,9 @@ public sealed class DownloadManager(
         record.SeriaUrl = info.SeriaUrl;
         record.Annotation = info.Annotation;
         record.Chapters = info.Chapters;
+        record.IsAudio = info.IsAudio;
+        record.AudioTracks = info.AudioTracks;
+        if (info.IsAudio) record.Formats = [FormatSupport.AudioZip];
         record.LastChapter = info.LastChapter;
         record.CoverPath = info.Cover == null ? null : platform.SaveThumbnail(info.Cover, CoverThumbnails.RecordPath(record.Id));
     }
@@ -869,6 +963,8 @@ public sealed class DownloadManager(
         line = LogText.Clean(line);
         AppendLog(job, line);
         job.Status = line.Length > 300 ? line[..300] + "…" : line;
+        if (line.StartsWith("Аудиотрек ", StringComparison.Ordinal) && line.EndsWith(" загружен", StringComparison.Ordinal))
+            Interlocked.Increment(ref job.AudioTracks);
         if (line.StartsWith("Загружаю главу", StringComparison.Ordinal) ||
             line.StartsWith("Использую сохранённый текст главы", StringComparison.Ordinal))
         {
@@ -1031,6 +1127,7 @@ public sealed class DownloadManager(
 
         /// <summary>Счётчик глав текущей книги (через Interlocked).</summary>
         public int Chapters;
+        public int AudioTracks;
         public int WarningCount;
         public int LogCharacters;
         public bool LogCleared;

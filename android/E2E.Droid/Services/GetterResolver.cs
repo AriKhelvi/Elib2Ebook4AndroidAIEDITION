@@ -26,6 +26,7 @@ public static class GetterResolver
         {
             _assemblyNames = assemblyNames.ToArray();
             _getterTypes = null;
+            _probes = null;
         }
     }
 
@@ -84,6 +85,7 @@ public static class GetterResolver
     /// </summary>
     public static bool IsSupported(Uri url)
     {
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
         lock (Sync)
         {
             if (_probes == null)
@@ -121,6 +123,7 @@ public static class GetterResolver
 
     public static GetterBase Create(BookGetterConfig config, Uri url)
     {
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
         // Неподошедшие геттеры не диспозим: GetterBase.Dispose() освобождает общий BookGetterConfig
         foreach (var type in GetterTypes)
         {
@@ -137,6 +140,7 @@ public static class GetterResolver
     /// <summary>Основной сайт загрузчика: его зеркала делят ограничение запросов в одном запуске.</summary>
     internal static string SiteHost(Uri url)
     {
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
         var site = url;
         try
         {
@@ -156,5 +160,41 @@ public static class GetterResolver
         if (host.StartsWith("www.", StringComparison.Ordinal)) host = host[4..];
         // MangaLibOrgGetter выделен в отдельный класс, но использует тот же сайт API (SiteId=1).
         return host == "mangalib.org" ? "mangalib.me" : host;
+    }
+
+    public static Uri CanonicalSite(Uri url)
+    {
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
+        using var config = new BookGetterConfig(new Options(), null, null, null,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var property = typeof(GetterBase).GetProperty("SystemUrl", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        // Корень сайта может не распознаваться IsSameUrl: например, Яндекс разделяет книги,
+        // аудиокниги и комиксы по пути. Для настроек достаточно объявленного SystemUrl.
+        Uri exactOrigin = null;
+        foreach (var type in GetterTypes)
+        {
+            try
+            {
+                var getter = (GetterBase)Activator.CreateInstance(type, config)!;
+                if (property.GetValue(getter) is not Uri site) continue;
+                if (getter.IsSameUrl(url)) return site;
+                if (SiteMirrorRoute.SameOrigin(url, site)) exactOrigin ??= site;
+            }
+            catch { /* Загрузчик с нестандартным конструктором не доступен в списке сайтов. */ }
+        }
+        return exactOrigin ?? throw new ArgumentException($"В этой сборке нет загрузчика сайта {url.Host}.");
+    }
+
+    /// <summary>Фиксируется при старте задания, чтобы дальнейшая смена активного зеркала не меняла загрузку.</summary>
+    public static SiteMirrorRoute ResolveMirror(Uri url)
+    {
+        var direct = SiteMirrorRegistry.Shared.Resolve(url);
+        if (direct != null) return direct;
+        try
+        {
+            var route = SiteMirrorRegistry.Shared.Resolve(CanonicalSite(url));
+            return route == null ? null : new SiteMirrorRoute(url, route.CanonicalOrigin, route.MirrorOrigin, route.TrustCredentials);
+        }
+        catch (ArgumentException) { return null; }
     }
 }

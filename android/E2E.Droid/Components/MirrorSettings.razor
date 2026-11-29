@@ -1,0 +1,109 @@
+@using Elib2Ebook.DomainServices.Configs
+@inject MirrorStore Mirrors
+@inject MirrorProbeService Probe
+@implements IDisposable
+
+<section class="card" aria-label="Пользовательские зеркала">
+    <h2>Зеркала сайтов</h2>
+    <p>Добавьте новый адрес сайта, для которого уже есть загрузчик. Активное зеркало используется и для ссылок с основного адреса. Отдельные серверы API и изображений остаются прежними.</p>
+    @if (Mirrors.LoadWarning != null)
+    {
+        <p role="status">@Mirrors.LoadWarning</p>
+    }
+    @foreach (var binding in Mirrors.Bindings)
+    {
+        <div class="mirror-item" @key="binding.Id">
+            <strong>@(new Uri(binding.CanonicalOrigin).Host) → @(new Uri(binding.MirrorOrigin).Host)</strong>
+            <p>@(binding.Active ? "Активное зеркало" : "Не выбрано для основного адреса") · @(binding.TrustCredentials ? "Вход разрешён" : "Без входа")</p>
+            <div class="mirror-actions">
+                <button type="button" class="btn outlined" @onclick="() => Select(binding)">@(binding.Active ? "Основной адрес" : "Сделать активным")</button>
+                <button type="button" class="btn text" @onclick="() => Edit(binding)">Изменить</button>
+                <button type="button" class="btn text" @onclick="() => Remove(binding.Id)">Удалить</button>
+            </div>
+        </div>
+    }
+    <div class="mirror-fields">
+        <label>Сайт
+            <select @bind="_canonicalUrl" disabled="@_busy" aria-label="Сайт для зеркала">
+                <option value="">Выберите сайт</option>
+                @foreach (var site in SupportedSites.MirrorCandidates)
+                {
+                    <option value="@site.Url">@site.Name</option>
+                }
+            </select>
+        </label>
+        <label>Адрес зеркала
+            <input type="url" inputmode="url" placeholder="https://mirror.example" @bind="_mirrorUrl" disabled="@_busy" />
+        </label>
+        <label>Публичная книга для проверки
+            <input type="url" inputmode="url" placeholder="Ссылка на книгу этого сайта или зеркала" @bind="_bookUrl" disabled="@_busy" />
+        </label>
+        <label class="mirror-trust"><input type="checkbox" @bind="_trust" disabled="@_busy" />
+            Я доверяю этому адресу и разрешаю отправлять на него данные входа
+        </label>
+        <p class="supporting-text">По умолчанию зеркало работает без аккаунта. Это отдельный домен: его владелец получит данные входа, если разрешить вход. Проверка ниже всегда выполняется без аккаунта.</p>
+        <div class="mirror-actions">
+            <button type="button" class="btn outlined" disabled="@(_busy || string.IsNullOrWhiteSpace(_canonicalUrl) || string.IsNullOrWhiteSpace(_mirrorUrl) || string.IsNullOrWhiteSpace(_bookUrl))" @onclick="Check">Проверить карточку</button>
+            @if (_busy)
+            {
+                <button type="button" class="btn text" @onclick="Cancel">Отменить проверку</button>
+            }
+            <button type="button" class="btn filled" disabled="@(_busy || string.IsNullOrWhiteSpace(_canonicalUrl) || string.IsNullOrWhiteSpace(_mirrorUrl))" @onclick="Save">Сохранить и выбрать</button>
+        </div>
+    </div>
+    @if (!string.IsNullOrWhiteSpace(_message))
+    {
+        <p role="status" aria-live="polite">@_message</p>
+    }
+</section>
+
+@code {
+    private string _canonicalUrl = "";
+    private string _mirrorUrl = "";
+    private string _bookUrl = "";
+    private string _message;
+    private bool _trust;
+    private bool _busy;
+    private CancellationTokenSource _cancellation;
+
+    protected override void OnInitialized() => Mirrors.Changed += OnChanged;
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+    private void Edit(SiteMirrorBinding binding)
+    {
+        _canonicalUrl = SupportedSites.MirrorCandidates.FirstOrDefault(site => SiteMirrorRoute.SameOrigin(new Uri(site.Url), new Uri(binding.CanonicalOrigin)))?.Url ?? binding.CanonicalOrigin;
+        _mirrorUrl = binding.MirrorOrigin;
+        _trust = binding.TrustCredentials;
+        _message = null;
+    }
+    private void Save()
+    {
+        try { Mirrors.Save(_canonicalUrl, _mirrorUrl, _trust); _message = "Зеркало сохранено и выбрано. Уже начатые скачивания продолжают использовать прежний адрес."; }
+        catch (Exception error) { _message = error.Message; }
+    }
+    private void Select(SiteMirrorBinding binding)
+    {
+        try
+        {
+            Mirrors.Select(binding.Id, !binding.Active);
+            _message = binding.Active ? "Для новых скачиваний выбран основной адрес." : "Зеркало выбрано для новых скачиваний.";
+        }
+        catch (Exception error) { _message = error.Message; }
+    }
+    private void Remove(string id)
+    {
+        try { Mirrors.Remove(id); _message = "Зеркало удалено."; }
+        catch (Exception error) { _message = error.Message; }
+    }
+    private async Task Check()
+    {
+        _busy = true;
+        _message = "Проверяю карточку без входа…";
+        _cancellation = new CancellationTokenSource();
+        try { _message = (await Probe.CheckAsync(_canonicalUrl, _mirrorUrl, _bookUrl, _cancellation.Token)).Message; }
+        catch (OperationCanceledException) { _message = "Проверка отменена."; }
+        catch (Exception error) { _message = error.Message; }
+        finally { _busy = false; _cancellation.Dispose(); _cancellation = null; }
+    }
+    private void Cancel() => _cancellation?.Cancel();
+    public void Dispose() { Mirrors.Changed -= OnChanged; _cancellation?.Cancel(); }
+}

@@ -42,6 +42,9 @@ public sealed class BookRecord
     /// <summary>Сколько глав с текстом попало в книгу.</summary>
     public int Chapters { get; set; }
 
+    public bool IsAudio { get; set; }
+    public int AudioTracks { get; set; }
+
     /// <summary>Название последней скачанной главы — видно, до какого места книга.</summary>
     public string LastChapter { get; set; }
 
@@ -49,6 +52,13 @@ public sealed class BookRecord
     public List<string> Formats { get; set; } = [];
 
     public bool NoImage { get; set; }
+
+    /// <summary>Только внутренний идентификатор; данные входа остаются в SecureStorage.</summary>
+    public string AccountId { get; set; }
+    public int? Start { get; set; }
+    public int? End { get; set; }
+    public string StartName { get; set; }
+    public string EndName { get; set; }
 
     public DateTimeOffset Date { get; set; } = DateTimeOffset.Now;
 
