@@ -109,6 +109,107 @@ public sealed class AccountAuthServiceTests
         => Assert.Equal(expected, new BrowserSessionRequest("Литрес", new("https://www.litres.ru/"),
             BrowserSessionSource.LitresSid).Matches(new(url)));
 
+    [Fact]
+    public async Task StrokiCapturedTokenRequiresPrivateProfileAndAlwaysGetsSeparateLocalAccount()
+    {
+        var fixture = new Fixture("{\"data\":{\"avatar\":null},\"error\":null}");
+        var old = await fixture.Store.SaveAccountAsync("stroki.mts.ru", new("old-token", null), "Первый");
+        var added = await fixture.Service.SignInAsync("stroki.mts.ru", "Второй");
+        Assert.Equal("stroki-token", added.Credential.Session.Kind);
+        Assert.Equal("private-browser-session", added.Credential.Session.AccessToken);
+        Assert.Null(added.Credential.Session.Subject);
+        Assert.Equal(BrowserSessionSource.StrokiToken, fixture.Browser.Request.Source);
+        Assert.Equal("https://stroki.mts.ru/", fixture.Browser.Request.Origin.AbsoluteUri);
+        Assert.Equal("https://stroki.mts.ru/api/clients/profiles", fixture.Handler.Url);
+        Assert.Equal("private-browser-session", fixture.Handler.StrokiToken);
+        Assert.Null(fixture.Handler.Cookies);
+        Assert.NotEqual(old.Id, added.Id);
+        Assert.Equal("old-token", (await fixture.Store.GetAccountAsync("stroki.mts.ru", old.Id)).Credential.Login);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("stroki.mts.ru", "Второй", accountId: added.Id));
+        Assert.Equal(2, (await fixture.Store.GetAccountsAsync("stroki.mts.ru")).Count);
+    }
+
+    [Theory]
+    [InlineData(400, "{\"error\":\"private Incorrect HEADERS\"}")]
+    [InlineData(403, "{\"error\":\"private invalid token\"}")]
+    [InlineData(200, "{\"data\":{\"title\":\"Public card\"}}")]
+    public async Task StrokiDoesNotPersistUnconfirmedSession(int status, string response)
+    {
+        var fixture = new Fixture(response);
+        fixture.Handler.Status = (HttpStatusCode)status;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("stroki.mts.ru", null));
+        Assert.Empty(await fixture.Store.GetAccountsAsync("stroki.mts.ru"));
+        Assert.DoesNotContain("private", error.ToString());
+    }
+
+    [Theory]
+    [InlineData("litres.ru", 1)]
+    [InlineData("books.yandex.ru", 1)]
+    [InlineData("boosty.to", 1)]
+    [InlineData("stroki.mts.ru", 1)]
+    [InlineData("ranobelib.me", 1)]
+    [InlineData("ranobelib.me", 2)]
+    public async Task BodyTimeoutAfterHeadersDoesNotSaveAccountAndReleasesBusyState(string host, int stalledRequest)
+    {
+        var fixture = new Fixture("{}");
+        fixture.ClientTimeout = TimeSpan.FromMilliseconds(200);
+        fixture.Browser.Session = SessionFor(host);
+        var stalled = new StalledContent();
+        fixture.Handler.ContentFactory = call => call == stalledRequest ? stalled : new StringContent("{\"access_token\":\"private-token\"}");
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var signIn = fixture.Service.SignInAsync(host, null, cancellation.Token);
+        await stalled.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => signIn.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Contains("не ответил вовремя", error.Message);
+        Assert.DoesNotContain("private", error.ToString());
+        Assert.Empty(await fixture.Store.GetAccountsAsync(host));
+        Assert.False(fixture.Service.IsBusy);
+        Assert.Equal(stalledRequest, fixture.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task UserCancellationDuringBodyReadRemainsCancellationAndPreservesOldAccount()
+    {
+        var fixture = new Fixture("{}");
+        var previous = await fixture.Store.SaveAccountAsync("stroki.mts.ru", new("old", null), "Прежний");
+        var stalled = new StalledContent();
+        fixture.Handler.ContentFactory = _ => stalled;
+        using var cancellation = new CancellationTokenSource();
+        var signIn = fixture.Service.SignInAsync("stroki.mts.ru", null, cancellation.Token);
+        await stalled.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => signIn.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(previous.Id, (await fixture.Store.GetActiveAccountAsync("stroki.mts.ru")).Id);
+        Assert.Single(await fixture.Store.GetAccountsAsync("stroki.mts.ru"));
+        Assert.False(fixture.Service.IsBusy);
+    }
+
+    [Theory]
+    [InlineData("stroki.mts.ru", "{\"data\":{\"avatar\":null}}")]
+    [InlineData("ranobelib.me", "{\"access_token\":\"private-token\",\"data\":{\"id\":42}}")]
+    public async Task TimeSpentInBrowserDoesNotConsumeValidationBudget(string host, string response)
+    {
+        var fixture = new Fixture(response);
+        fixture.ClientTimeout = TimeSpan.FromMilliseconds(200);
+        fixture.Browser.Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var signIn = fixture.Service.SignInAsync(host, null, cancellation.Token);
+        await Task.Delay(400, cancellation.Token);
+        Assert.False(signIn.IsCompleted);
+        Assert.Equal(0, fixture.Handler.Calls);
+        fixture.Browser.Release.SetResult(true);
+        var account = await signIn.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.NotNull(account);
+        Assert.False(fixture.Service.IsBusy);
+    }
+
+    private static string SessionFor(string host) => host switch
+    {
+        "boosty.to" => Uri.EscapeDataString("{\"accessToken\":\"private-token\"}"),
+        "books.yandex.ru" => "Session_id=private-cookie",
+        _ => "private-token"
+    };
+
     private sealed class Fixture
     {
         public readonly MemoryStorage Storage = new();
@@ -117,11 +218,12 @@ public sealed class AccountAuthServiceTests
         public readonly Handler Handler;
         public readonly CredentialStore Store;
         public readonly AccountAuthService Service;
+        public TimeSpan ClientTimeout = TimeSpan.FromSeconds(45);
         public Fixture(string response)
         {
             Handler = new(response);
             Store = new(Storage, Preferences, new ToastService());
-            Service = new(Store, Browser, () => new HttpClient(Handler, disposeHandler: false));
+            Service = new(Store, Browser, () => new HttpClient(Handler, disposeHandler: false) { Timeout = ClientTimeout });
         }
     }
 
@@ -130,23 +232,50 @@ public sealed class AccountAuthServiceTests
         public BrowserSessionRequest Request;
         public string Session = "private-browser-session";
         public bool Cancel;
-        public Task<Uri> AuthorizeAsync(AccountAuthorizationRequest request, CancellationToken ct) => throw new NotSupportedException();
-        public Task<string> CaptureSessionAsync(BrowserSessionRequest request, CancellationToken ct)
+        public TaskCompletionSource<bool> Release;
+        public async Task<Uri> AuthorizeAsync(AccountAuthorizationRequest request, CancellationToken ct)
+        {
+            if (Release != null) await Release.Task.WaitAsync(ct);
+            if (Cancel) throw new OperationCanceledException();
+            var state = request.AuthorizationUri.Query.TrimStart('?').Split('&').Single(value => value.StartsWith("state=", StringComparison.Ordinal));
+            return new(request.CallbackUri.AbsoluteUri + "?code=private-code&" + state);
+        }
+        public async Task<string> CaptureSessionAsync(BrowserSessionRequest request, CancellationToken ct)
         {
             Request = request;
-            return Cancel ? Task.FromCanceled<string>(new(true)) : Task.FromResult(Session);
+            if (Release != null) await Release.Task.WaitAsync(ct);
+            if (Cancel) throw new OperationCanceledException();
+            return Session;
         }
     }
 
     private sealed class Handler(string response) : HttpMessageHandler
     {
-        public string Url, Sid, Cookies;
+        public string Url, Sid, Cookies, StrokiToken;
+        public HttpStatusCode Status = HttpStatusCode.OK;
+        public Func<int, HttpContent> ContentFactory;
+        public int Calls;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            Calls++;
             Url = request.RequestUri.AbsoluteUri;
             Sid = request.Headers.TryGetValues("Session-Id", out var sid) ? sid.Single() : null;
             Cookies = request.Headers.TryGetValues("Cookie", out var cookies) ? cookies.Single() : null;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response) });
+            StrokiToken = request.Headers.TryGetValues("access-token", out var token) ? token.Single() : null;
+            return Task.FromResult(new HttpResponseMessage(Status) { Content = ContentFactory?.Invoke(Calls) ?? new StringContent(response) });
+        }
+    }
+
+    private sealed class StalledContent : HttpContent
+    {
+        public TaskCompletionSource<bool> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext context)
+            => SerializeToStreamAsync(stream, context, CancellationToken.None);
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext context, CancellationToken ct)
+        {
+            Started.TrySetResult(true);
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
         }
     }
 

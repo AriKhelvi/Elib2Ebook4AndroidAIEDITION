@@ -1,6 +1,7 @@
 using Elib2Ebook.ExternalServices.LibSocial;
 using Elib2Ebook.ExternalServices.BooksYandex;
 using Elib2Ebook.ExternalServices.Boosty;
+using Elib2Ebook.ExternalServices.StrokiMts;
 using System.Text.Json;
 
 namespace E2E.Droid.Services;
@@ -29,13 +30,14 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
 {
     private int _busy;
     public bool IsBusy => Volatile.Read(ref _busy) != 0;
-    public static bool Supports(string host) => LibSocialOAuth.Supports(host) || host is "litres.ru" or "books.yandex.ru" or "boosty.to";
+    public static bool Supports(string host) => LibSocialOAuth.Supports(host) || host is "litres.ru" or "books.yandex.ru" or "boosty.to" or "stroki.mts.ru";
 
     public async Task<SiteAccount> SignInAsync(string host, string name, CancellationToken ct = default, string accountId = null)
     {
         if (!Supports(host)) throw new InvalidOperationException("Вход через сайт для этого сервиса ещё не поддерживается.");
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
             throw new InvalidOperationException("Окно входа уже открыто.");
+        CancellationTokenSource validationBudget = null;
         try
         {
             var existing = accountId == null ? null : await accounts.GetAccountAsync(host, accountId);
@@ -48,42 +50,55 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
             {
                 var request = LibSocialOAuth.CreateAuthorization(host);
                 var callback = await browser.AuthorizeAsync(new($"Вход в {host}", request.AuthorizationUri, request.CallbackUri), ct);
-                token = await LibSocialOAuth.ExchangeAsync(client, request, callback, ct);
-                subject = await LibSocialOAuth.ValidateProfileAsync(client, host, token, ct);
+                validationBudget = StartValidationBudget(client, ct);
+                token = await LibSocialOAuth.ExchangeAsync(client, request, callback, validationBudget.Token);
+                subject = await LibSocialOAuth.ValidateProfileAsync(client, host, token, validationBudget.Token);
                 kind = "libsocial";
             }
             else
             {
                 var yandex = host == "books.yandex.ru";
                 var boosty = host == "boosty.to";
+                var stroki = host == "stroki.mts.ru";
                 var request = new BrowserSessionRequest($"Вход в {host}",
-                    new(yandex ? "https://books.yandex.ru/" : boosty ? "https://boosty.to/" : "https://www.litres.ru/"),
-                    yandex ? BrowserSessionSource.YandexCookies : boosty ? BrowserSessionSource.BoostyAuthCookie : BrowserSessionSource.LitresSid);
+                    new(yandex ? "https://books.yandex.ru/" : boosty ? "https://boosty.to/" : stroki ? "https://stroki.mts.ru/" : "https://www.litres.ru/"),
+                    yandex ? BrowserSessionSource.YandexCookies : boosty ? BrowserSessionSource.BoostyAuthCookie : stroki ? BrowserSessionSource.StrokiToken : BrowserSessionSource.LitresSid);
                 token = await browser.CaptureSessionAsync(request, ct);
+                validationBudget = StartValidationBudget(client, ct);
                 if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl))
                     throw new InvalidOperationException("Сайт не предоставил сеанс. Войдите в свой аккаунт и повторите попытку.");
                 if (yandex)
                 {
-                    var profile = await BooksYandexSession.ValidateProfileAsync(client, token, ct);
+                    var profile = await BooksYandexSession.ValidateProfileAsync(client, token, validationBudget.Token);
                     profileName = profile.Name;
                     subject = profile.Id;
                     kind = "yandex-cookie";
                 }
                 else if (boosty)
                 {
-                    var profile = await BoostySession.ValidateAsync(client, token, ct);
+                    var profile = await BoostySession.ValidateAsync(client, token, validationBudget.Token);
                     profileName = profile.DisplayName;
                     subject = profile.Subject;
                     kind = "boosty-cookie";
                 }
+                else if (stroki)
+                {
+                    await StrokiMtsSession.ValidateAsync(client, token, validationBudget.Token);
+                    // Стабильный id владельца в публичном контракте профиля не подтверждён.
+                    // Каждый новый вход создаёт отдельную запись; прежний аккаунт не подменяется.
+                    subject = null;
+                    kind = StrokiMtsSession.Kind;
+                }
                 else
                 {
-                    var profile = await ValidateLitresAsync(client, token, ct);
+                    var profile = await ValidateLitresAsync(client, token, validationBudget.Token);
                     profileName = profile.Name;
                     subject = profile.Subject;
                     kind = "litres";
                 }
             }
+            validationBudget.Token.ThrowIfCancellationRequested();
+            validationBudget.CancelAfter(Timeout.InfiniteTimeSpan);
             ct.ThrowIfCancellationRequested();
             if (existing != null && (existing.Credential.Session.Kind != kind || existing.Credential.Session.Subject != subject))
                 throw new InvalidOperationException("На сайте открыт другой аккаунт. Войдите в прежний или добавьте этот отдельной записью.");
@@ -93,13 +108,29 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                 accountId)
                 ?? throw new InvalidOperationException("Вход подтверждён, но сохранить его не удалось. Повторите после разблокировки устройства.");
         }
+        catch (OperationCanceledException error) when (!ct.IsCancellationRequested && validationBudget != null
+            && (validationBudget.IsCancellationRequested || error.InnerException is TimeoutException))
+        {
+            throw new InvalidOperationException("Сайт не ответил вовремя при проверке входа. Проверьте подключение и повторите попытку.");
+        }
         catch (OperationCanceledException) { throw; }
         catch (Exception error) when (error is not InvalidOperationException)
         {
             // Ошибка HTTP/JSON не должна выводить callback, код или ответ сервера.
             throw new InvalidOperationException("Не удалось подтвердить вход на сайте. Проверьте подключение и повторите попытку.");
         }
-        finally { Interlocked.Exchange(ref _busy, 0); }
+        finally { validationBudget?.Dispose(); Interlocked.Exchange(ref _busy, 0); }
+    }
+
+    private static CancellationTokenSource StartValidationBudget(HttpClient client, CancellationToken ct)
+    {
+        // HttpClient.Timeout при ResponseHeadersRead заканчивается на заголовках.
+        // Общий бюджет покрывает также тело и весь обмен OAuth + профиль, но не действия в браузере.
+        var limit = TimeSpan.FromSeconds(45);
+        if (client.Timeout != Timeout.InfiniteTimeSpan && client.Timeout < limit) limit = client.Timeout;
+        var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(limit);
+        return budget;
     }
 
     internal sealed record ValidatedProfile(string Subject, string Name);

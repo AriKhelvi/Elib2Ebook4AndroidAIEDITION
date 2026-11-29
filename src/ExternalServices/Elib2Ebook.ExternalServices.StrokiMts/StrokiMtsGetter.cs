@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
 using System.Text;
 using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
@@ -15,6 +14,7 @@ namespace Elib2Ebook.ExternalServices.StrokiMts;
 
 public class StrokiMtsGetter(BookGetterConfig config) : GetterBase(config)
 {
+    private string _accessToken;
     protected override Uri SystemUrl => new("https://stroki.mts.ru/");
 
     protected override string GetId(Uri url)
@@ -24,13 +24,13 @@ public class StrokiMtsGetter(BookGetterConfig config) : GetterBase(config)
 
     public override Task Authorize()
     {
-        var token = Config.Options.Login ?? Config.Options.Password;
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            throw new Exception("Не указан авторизационный token.");
-        }
-
-        Config.Client.DefaultRequestHeaders.Add("access-token", token);
+        var session = Config.Options.SiteSession;
+        if (session != null && !session.Matches(StrokiMtsSession.Kind, SystemUrl))
+            throw new InvalidOperationException("Сохранённый сеанс не принадлежит Строкам. Выберите аккаунт этого сайта.");
+        var token = session?.AccessToken ?? Config.Options.Login ?? Config.Options.Password;
+        StrokiMtsSession.ValidateToken(token);
+        // Подписанные файлы и обложки могут лежать на CDN. Токен ставится только на API-запросы.
+        _accessToken = token;
         return Task.CompletedTask;
     }
 
@@ -209,46 +209,21 @@ public class StrokiMtsGetter(BookGetterConfig config) : GetterBase(config)
 
     private async Task<StrokiMtsBookItem> GetSerial(string id)
     {
-        var json = await SendAsync<StrokiMtsApiResponse<StrokiMtsBookItem>>(() => GetMessage(SystemUrl.MakeRelativeUri($"/api/serials/episodes/{id} "), "5.53", "7.0"));
+        var json = await SendAsync<StrokiMtsApiResponse<StrokiMtsBookItem>>(() => GetMessage(SystemUrl.MakeRelativeUri($"/api/serials/episodes/{id}"), "5.53", "7.0"));
         return json.Data;
     }
 
     private async Task<T> SendAsync<T>(Func<HttpRequestMessage> message)
     {
-        var response = await Config.Client.SendWithTriesAsync(message);
+        using var response = await Config.Client.SendWithTriesAsync(message);
         if (response.StatusCode != HttpStatusCode.OK)
         {
-            throw new Exception(await response.Content.ReadAsStringAsync());
+            throw new HttpRequestException($"Строки не выполнили запрос (HTTP {(int)response.StatusCode}).", null, response.StatusCode);
         }
 
         return await response.Content.ReadFromJsonAsync<T>();
     }
 
     protected virtual HttpRequestMessage GetMessage(Uri uri, string appVersion, string apiVerions)
-    {
-        var message = new HttpRequestMessage(HttpMethod.Get, uri);
-
-        foreach (var header in Config.Client.DefaultRequestHeaders)
-        {
-            message.Headers.Add(header.Key, header.Value);
-        }
-
-        message.Headers.Add("install-guid", Guid.NewGuid().ToString());
-        message.Headers.Add("app-version", appVersion);
-        message.Headers.Add("language", "ru");
-        message.Headers.Add("platform", "ios");
-        message.Headers.Add("api-version", apiVerions);
-
-        message.Headers.Add("signature", GetSignature(uri));
-
-        return message;
-    }
-
-    private static string GetSignature(Uri url)
-    {
-        var inputBytes = Encoding.UTF8.GetBytes(url.ToString().Replace("https://", "http://") + "meg@$h!t");
-        var hashBytes = MD5.HashData(inputBytes);
-
-        return Convert.ToHexString(hashBytes).ToLower();
-    }
+        => StrokiMtsSession.CreateApiRequest(uri, _accessToken, appVersion, apiVerions);
 }
