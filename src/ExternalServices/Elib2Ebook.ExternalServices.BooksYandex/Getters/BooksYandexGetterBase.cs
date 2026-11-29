@@ -154,6 +154,8 @@ public abstract class BooksYandexGetterBase(BookGetterConfig config) : GetterBas
     private Author GetAuthor(BookmateBookBase book)
     {
         var author = book.GetAuthor();
-        return author == null ? new Author("BooksYandex") : new Author(author.Name, SystemUrl.MakeRelativeUri($"/authors/{author.Uuid}"));
+        if (author == null) return new Author("BooksYandex");
+        var url = string.IsNullOrWhiteSpace(author.Uuid) ? null : SystemUrl.MakeRelativeUri($"/authors/{author.Uuid}");
+        return new Author(author.Name, url);
     }
 }
