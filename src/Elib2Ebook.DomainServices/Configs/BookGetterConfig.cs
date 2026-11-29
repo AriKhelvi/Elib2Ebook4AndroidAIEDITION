@@ -3,6 +3,7 @@ using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Elib2Ebook.DomainServices.Extensions;
 using Elib2Ebook.DomainServices.Misc;
+using Elib2Ebook.DomainServices.Http;
 using Elib2Ebook.DomainServices.Misc.TempFolder;
 using FlareSolverrSharp;
 using Microsoft.Extensions.Logging;
@@ -15,6 +16,10 @@ public class BookGetterConfig : IDisposable
 
     private readonly RequestPacer _pacer;
     private readonly List<HttpClient> _additionalClients = [];
+    private readonly CookieContainer _anonymousMirrorCookies = new();
+    private int _mirrorMetadataResponses;
+    public SiteMirrorRoute MirrorRoute { get; private set; }
+    public int MirrorMetadataResponses => Volatile.Read(ref _mirrorMetadataResponses);
 
     /// <summary>
     /// Проверка сертификата сервера для всех запросов ядра. По умолчанию принимает любой сертификат (как раньше);
@@ -56,9 +61,10 @@ public class BookGetterConfig : IDisposable
         TempFolder?.Dispose();
     }
 
-    public static BookGetterConfig GetDefault(Options options, ILogger logger)
+    public static BookGetterConfig GetDefault(Options options, ILogger logger, SiteMirrorRoute mirrorRoute = null)
     {
         var config = new BookGetterConfig(options, null, new CookieContainer(), TempFolderFactory.Create(options.TempPath), logger);
+        config.MirrorRoute = mirrorRoute;
         config.Client = config.CreateClientCore();
         return config;
     }
@@ -81,7 +87,7 @@ public class BookGetterConfig : IDisposable
                                      DecompressionMethods.Brotli,
             AllowAutoRedirect = false,
             ServerCertificateCustomValidationCallback = (request, certificate, chain, errors) => ServerCertificateValidator(request, certificate, chain, errors),
-            CookieContainer = CookieContainer,
+            CookieContainer = MirrorRoute is { TrustCredentials: false } ? _anonymousMirrorCookies : CookieContainer,
             Proxy = null,
             UseProxy = false
         };
@@ -92,7 +98,14 @@ public class BookGetterConfig : IDisposable
             handler.UseProxy = true;
         }
 
-        var policyHandler = new RequestPolicyHandler(_pacer, Logger, handler);
+        HttpMessageHandler transport = new CredentialHeaderScopeHandler(options) { InnerHandler = handler };
+        if (MirrorRoute != null) transport = new MirrorRoutingHandler(MirrorRoute, Logger, response =>
+        {
+            if (response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType is
+                "text/html" or "application/xhtml+xml" or "application/json" or "text/json")
+                Interlocked.Increment(ref _mirrorMetadataResponses);
+        }) { InnerHandler = transport };
+        var policyHandler = new RequestPolicyHandler(_pacer, Logger, transport);
 
         if (!string.IsNullOrWhiteSpace(options.Flare))
         {

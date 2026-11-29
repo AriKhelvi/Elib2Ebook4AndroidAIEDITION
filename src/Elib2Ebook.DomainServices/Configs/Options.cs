@@ -28,6 +28,10 @@ public class Options
     [System.Text.Json.Serialization.JsonIgnore]
     public Func<string, CancellationToken, Task<BrowserAuthSession>> LitnetSessionProvider { get; set; }
 
+    /// <summary>Снимок выбранного браузерного входа; не включать токен в журналы/настройки.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public SiteAuthSession SiteSession { get; set; }
+
     [Option("proxy", Required = false, HelpText = "Прокси в формате <host>:<port>")]
     public string Proxy { get; set; }
 
