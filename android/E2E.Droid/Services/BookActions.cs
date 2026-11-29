@@ -9,7 +9,6 @@ namespace E2E.Droid.Services;
 /// <summary>Общие действия вкладки «Книги» и экрана книги.</summary>
 public sealed class BookActions(
     DownloadManager downloads,
-    CredentialStore credentials,
     FormState form,
     AppSettings settings,
     IBookStorage storage,

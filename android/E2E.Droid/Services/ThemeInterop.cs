@@ -4,6 +4,8 @@
 // [AI-EDITION] Сгенерировано ИИ (Claude, Anthropic) под присмотром человека. Стабильность не гарантируется — см. android/README.md.
 // ============================================================================
 
+#nullable enable
+
 using Microsoft.JSInterop;
 
 namespace E2E.Droid.Services;
