@@ -85,10 +85,21 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
                 return embedded;
             }
             if (uri.Scheme is not ("http" or "https")) throw new FormatException("Неподдерживаемая схема адреса изображения");
-            var imageBudget = required ? null : new RequestPolicyHandler.ImageRequestBudget(OptionalImageTimeout);
-            using var response = await Config.Client.SendWithTriesAsync(() =>
+            var imageTimeout = OptionalImageTimeout;
+            if (Config.Client.Timeout != Timeout.InfiniteTimeSpan && Config.Client.Timeout < imageTimeout)
+                imageTimeout = Config.Client.Timeout;
+            var imageBudget = required ? null : new RequestPolicyHandler.ImageRequestBudget(imageTimeout);
+            var imageClient = required ? Config.Client : Config.OptionalImageClient;
+            using var response = await imageClient.SendWithTriesAsync(() =>
             {
                 var request = GetImageRequestMessage(uri);
+                // Переопределения GetImageRequestMessage могли полагаться на default headers
+                // основного клиента. Копируем актуальные значения, не заменяя заголовки запроса.
+                foreach (var header in Config.Client.DefaultRequestHeaders)
+                    if (!request.Headers.Contains(header.Key))
+                        request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                if (request.RequestUri is { IsAbsoluteUri: false } && Config.Client.BaseAddress != null)
+                    request.RequestUri = new Uri(Config.Client.BaseAddress, request.RequestUri);
                 RequestPolicyHandler.ScopeImageCredentials(request, SystemUrl, uri);
                 if (imageBudget != null) RequestPolicyHandler.SetOptionalImageTimeout(request, imageBudget);
                 return request;

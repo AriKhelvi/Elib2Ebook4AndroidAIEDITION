@@ -16,6 +16,7 @@ public class BookGetterConfig : IDisposable
 
     private readonly RequestPacer _pacer;
     private readonly List<HttpClient> _additionalClients = [];
+    private HttpClient _optionalImageClient;
     private readonly CookieContainer _anonymousMirrorCookies = new();
     private BrowserSessionState _browserSessionState;
     private int _mirrorMetadataResponses;
@@ -29,6 +30,10 @@ public class BookGetterConfig : IDisposable
     public static Func<HttpRequestMessage, X509Certificate2, X509Chain, SslPolicyErrors, bool> ServerCertificateValidator { get; set; } = (_, _, _, _) => true;
 
     public HttpClient Client { get; private set; }
+
+    // Та же цепочка транспорта/паузы/cookie, но без внешнего таймера HttpClient,
+    // который считает ожидание очереди. Сетевой бюджет картинки задаёт RequestPolicyHandler.
+    internal HttpClient OptionalImageClient => _optionalImageClient ?? Client;
 
     public Options Options { get; }
 
@@ -74,6 +79,7 @@ public class BookGetterConfig : IDisposable
 
     public void Dispose()
     {
+        _optionalImageClient?.Dispose();
         foreach (var client in _additionalClients) client.Dispose();
         Client?.Dispose();
         TempFolder?.Dispose();
@@ -83,7 +89,7 @@ public class BookGetterConfig : IDisposable
     {
         var config = new BookGetterConfig(options, null, new CookieContainer(), TempFolderFactory.Create(options.TempPath), logger);
         config.MirrorRoute = mirrorRoute;
-        config.Client = config.CreateClientCore();
+        config.Client = config.CreateClientCore(initializeOptionalImages: true);
         return config;
     }
 
@@ -95,7 +101,7 @@ public class BookGetterConfig : IDisposable
         return client;
     }
 
-    private HttpClient CreateClientCore()
+    private HttpClient CreateClientCore(bool initializeOptionalImages = false)
     {
         var options = Options;
         var browserState = GetBrowserSessionState();
@@ -128,6 +134,7 @@ public class BookGetterConfig : IDisposable
         }) { InnerHandler = transport };
         var policyHandler = new RequestPolicyHandler(_pacer, Logger, transport);
 
+        HttpMessageHandler pipeline = policyHandler;
         if (!string.IsNullOrWhiteSpace(options.Flare))
         {
             var chandler = new ClearanceHandler(options.Flare)
@@ -140,17 +147,24 @@ public class BookGetterConfig : IDisposable
                 chandler.ProxyUrl = options.Proxy;
             }
 
-            var cclient = new HttpClient(chandler);
-            cclient.Timeout = TimeSpan.FromSeconds(options.Timeout);
-            DownloadDiagnostics.Register(cclient, Logger);
-
-            return cclient;
+            pipeline = chandler;
         }
 
-        var client = new HttpClient(policyHandler);
+        var client = new HttpClient(pipeline);
 
         client.Timeout = TimeSpan.FromSeconds(options.Timeout);
         DownloadDiagnostics.Register(client, Logger);
+
+        if (initializeOptionalImages)
+        {
+            // Основной Client владеет handler; картинкам не нужен второй connection pool
+            // и отдельный pacer. Закрытие вспомогательного клиента не закрывает общий транспорт.
+            _optionalImageClient = new HttpClient(pipeline, disposeHandler: false)
+            {
+                Timeout = Timeout.InfiniteTimeSpan
+            };
+            DownloadDiagnostics.Register(_optionalImageClient, Logger);
+        }
 
         return client;
     }
