@@ -112,9 +112,16 @@ public class LitLifeGetter(BookGetterConfig config) : GetterBase(config)
     {
         var doc = await Config.Client.GetHtmlDocWithTriesAsync(SystemUrl.MakeRelativeUri($"/books/{id}/sections/list_go_to"));
 
-        var result = doc.QuerySelectorAll("ul a")
-            .Select(a => new UrlChapter(SystemUrl.MakeRelativeUri(a.Attributes["href"].Value), a.RemoveNodes("span").GetText().ReplaceNewLine()))
+        // Новый список содержит прямые ссылки list-group-item, без внешнего ul.
+        // Вложенный .truncate — название, соседний div — номер страницы всей книги.
+        var result = doc.QuerySelectorAll("ul a[href], a.list-group-item[href]")
+            .Select(a => new UrlChapter(SystemUrl.MakeRelativeUri(a.Attributes["href"].Value),
+                (a.QuerySelector(".truncate") ?? a.CloneNode(true).RemoveNodes("span")).GetText().ReplaceNewLine()))
+            .DistinctBy(chapter => chapter.Url)
             .ToList();
+
+        if (result.Count == 0)
+            throw new InvalidOperationException("LitLife не вернул оглавление книги. Возможно ограничение доступа или изменение разметки; пустая книга не будет сохранена.");
 
         return SliceToc(result, c => c.Title);
     }
