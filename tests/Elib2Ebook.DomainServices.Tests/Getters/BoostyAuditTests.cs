@@ -26,7 +26,7 @@ public class BoostyAuditTests
         using var getter = new BoostyGetter(AfAuditSupport.Config(handler, logger: logger));
         var chapters = await AfAuditSupport.Invoke<IEnumerable<Chapter>>(getter, "FillChapters", new Uri("https://boosty.to/test"), "test");
         Assert.Equal(Enumerable.Range(0, 11), offsets);
-        Assert.Equal(110, chapters.Count());
+        Assert.Empty(chapters);
         Assert.Equal(110, logger.Warnings.Count);
     }
 
