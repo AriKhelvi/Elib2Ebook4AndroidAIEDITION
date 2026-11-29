@@ -13,7 +13,8 @@ public sealed class CredentialHeaderScopeHandler(Options options) : DelegatingHa
         bool IsOrigin(string host) => request.RequestUri is { Scheme: "https", IsDefaultPort: true } uri
             && uri.IdnHost.Equals(host, StringComparison.OrdinalIgnoreCase) && uri.UserInfo.Length == 0;
         if (!IsOrigin("api.bookmate.ru")) request.Headers.Remove("auth-token");
-        if (!IsOrigin("stroki.mts.ru")) request.Headers.Remove("access-token");
+        if (!IsOrigin("stroki.mts.ru") || !request.RequestUri.AbsolutePath.StartsWith("/api/", StringComparison.Ordinal))
+            request.Headers.Remove("access-token");
         if (!IsOrigin("api.litres.ru")) request.Headers.Remove("Session-Id");
         if (options.SiteSession?.Kind == "yandex-cookie" && (!IsOrigin("books.yandex.ru")
             || !(request.RequestUri.AbsolutePath.StartsWith("/node-api/p/", StringComparison.Ordinal)
@@ -23,6 +24,8 @@ public sealed class CredentialHeaderScopeHandler(Options options) : DelegatingHa
             Uri.TryCreate(value, UriKind.Absolute, out var uri) && LibSocialHosts.Contains(uri.IdnHost));
         if (libSocial && !IsOrigin("api.cdnlibs.org")) request.Headers.Authorization = null;
         if (options.SiteSession?.Kind == "boosty-cookie" && !IsOrigin("api.boosty.to"))
+            request.Headers.Authorization = null;
+        if (options.LitnetSessionProvider != null && !IsOrigin("superapi.litnet.com"))
             request.Headers.Authorization = null;
         return base.SendAsync(request, cancellationToken);
     }
