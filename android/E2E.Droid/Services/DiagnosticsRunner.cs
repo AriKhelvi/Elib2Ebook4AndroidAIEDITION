@@ -893,7 +893,11 @@ public sealed class DiagnosticsRunner(
         Info($"{item.Id}: {item.BookUrl}; глава {item.StartChapter}; {item.Limitation}");
         var work = Path.Combine(TemporaryWorkspace.DiagnosticsDirectory, "site-" + Guid.NewGuid().ToString("N"));
         var options = CreateSiteProbeOptions(item, work, settings);
-        Info($"{item.Id}: таймаут запроса в пробе {options.Timeout} с (настройка приложения {settings.Timeout} с), общий лимит примера {SiteDiagnosticBatch.SiteTimeout.TotalSeconds:0} с; задержка сохранена из настроек, режим {options.DelayMode}, своя {options.CustomDelaySeconds:0.##} с. Ожидание очереди запросов также расходует эти лимиты.");
+        var siteMinimum = SiteRequestPolicy.Shared.GetMinimumInterval(url).TotalSeconds;
+        var minimumInterval = Math.Max(siteMinimum, RequestPacer.GetInterval(options, 0).TotalSeconds);
+        var maximumInterval = Math.Max(siteMinimum, RequestPacer.GetInterval(options, 1).TotalSeconds);
+        var interval = minimumInterval == maximumInterval ? $"{minimumInterval:0.##}" : $"{minimumInterval:0.##}–{maximumInterval:0.##}";
+        Info($"{item.Id}: таймаут запроса в пробе {options.Timeout} с (настройка приложения {settings.Timeout} с), общий лимит примера {SiteDiagnosticBatch.SiteTimeout.TotalSeconds:0} с; интервал между началами запросов {interval} с (режим {options.DelayMode}, с учётом обязательной паузы сайта). Ожидание очереди запросов также расходует эти лимиты.");
         var hadWarnings = false;
         var cleanupFailed = false;
         SiteProbeOutcome outcome;

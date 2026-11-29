@@ -16,6 +16,21 @@ public static class HttpClientExtensions
         return errorTimeout == TimeSpan.Zero ? DefaultTimeout : errorTimeout;
     }
 
+    private static TimeSpan? GetRetryDelay(HttpClient client, HttpResponseMessage response, TimeSpan errorTimeout)
+    {
+        var delay = GetTimeout(errorTimeout);
+        if (response.StatusCode != HttpStatusCode.ServiceUnavailable) return delay;
+        var retry = response.Headers.RetryAfter;
+        var requested = retry?.Delta ?? (retry?.Date is { } date
+            ? date - (response.Headers.Date ?? DateTimeOffset.UtcNow) : TimeSpan.Zero);
+        // Не сокращаем требование сервера. Долгое ожидание означает прекращение автоматических
+        // повторов, а не повтор раньше срока; старые Get/Post-вызовы не имеют токена отмены паузы.
+        var maximum = TimeSpan.FromSeconds(30);
+        if (client.Timeout != Timeout.InfiniteTimeSpan && client.Timeout < maximum) maximum = client.Timeout;
+        if (requested > maximum) return null;
+        return requested > delay ? requested : delay;
+    }
+
     public static async Task<HttpResponseMessage> GetWithTriesAsync(this HttpClient client, Uri url, TimeSpan errorTimeout = default)
     {
         Exception lastEx = null;
@@ -37,9 +52,11 @@ public static class HttpClientExtensions
                         return response;
                     }
 
+                    var delay = GetRetryDelay(client, response, errorTimeout);
+                    if (delay == null) return response;
                     response.Dispose();
-                    DownloadDiagnostics.Retry(client, HttpMethod.Get, url, i + 2, MAX_TRY_COUNT, GetTimeout(errorTimeout), response.StatusCode);
-                    await Task.Delay(GetTimeout(errorTimeout));
+                    DownloadDiagnostics.Retry(client, HttpMethod.Get, url, i + 2, MAX_TRY_COUNT, delay.Value, response.StatusCode);
+                    await Task.Delay(delay.Value);
                     continue;
                 }
 
@@ -91,9 +108,11 @@ public static class HttpClientExtensions
                         return response;
                     }
 
+                    var delay = GetRetryDelay(client, response, errorTimeout);
+                    if (delay == null) return response;
                     response.Dispose();
-                    DownloadDiagnostics.Retry(client, attempted.Method, attempted.RequestUri, i + 2, MAX_TRY_COUNT, GetTimeout(errorTimeout), response.StatusCode);
-                    await Task.Delay(GetTimeout(errorTimeout), cancellationToken);
+                    DownloadDiagnostics.Retry(client, attempted.Method, attempted.RequestUri, i + 2, MAX_TRY_COUNT, delay.Value, response.StatusCode);
+                    await Task.Delay(delay.Value, cancellationToken);
                     continue;
                 }
 
@@ -141,9 +160,11 @@ public static class HttpClientExtensions
                         return response;
                     }
 
+                    var delay = GetRetryDelay(client, response, errorTimeout);
+                    if (delay == null) return response;
                     response.Dispose();
-                    DownloadDiagnostics.Retry(client, HttpMethod.Post, url, i + 2, MAX_TRY_COUNT, GetTimeout(errorTimeout), response.StatusCode);
-                    await Task.Delay(GetTimeout(errorTimeout));
+                    DownloadDiagnostics.Retry(client, HttpMethod.Post, url, i + 2, MAX_TRY_COUNT, delay.Value, response.StatusCode);
+                    await Task.Delay(delay.Value);
                     continue;
                 }
 
