@@ -206,7 +206,6 @@ public sealed class AccountAuthServiceTests
     [InlineData("boosty.to", 1)]
     [InlineData("stroki.mts.ru", 1)]
     [InlineData("ranobelib.me", 1)]
-    [InlineData("ranobelib.me", 2)]
     public async Task BodyTimeoutAfterHeadersDoesNotSaveAccountAndReleasesBusyState(string host, int stalledRequest)
     {
         var fixture = new Fixture("{}");
@@ -244,7 +243,7 @@ public sealed class AccountAuthServiceTests
 
     [Theory]
     [InlineData("stroki.mts.ru", "{\"data\":{\"avatar\":null}}")]
-    [InlineData("ranobelib.me", "{\"access_token\":\"private-token\",\"data\":{\"id\":42}}")]
+    [InlineData("ranobelib.me", "{\"data\":{\"id\":42}}")]
     public async Task TimeSpentInBrowserDoesNotConsumeValidationBudget(string host, string response)
     {
         var fixture = new Fixture(response);
@@ -258,6 +257,63 @@ public sealed class AccountAuthServiceTests
         fixture.Browser.Release.SetResult(true);
         var account = await signIn.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.NotNull(account);
+        Assert.False(fixture.Service.IsBusy);
+    }
+
+    [Theory]
+    [InlineData("ranobelib.me", "3")]
+    [InlineData("mangalib.me", "1")]
+    [InlineData("mangalib.org", "1")]
+    [InlineData("hentailib.me", "4")]
+    [InlineData("v2.slashlib.me", "2")]
+    public async Task LibSocialStartsOnSelectedSiteAndValidatesCapturedTokenBeforeSaving(string host, string siteId)
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        var previous = await fixture.Store.SaveAccountAsync(host, new("previous", "previous-password"));
+        var account = await fixture.Service.SignInAsync(host, "Браузер");
+
+        Assert.Equal(BrowserSessionSource.LibSocialToken, fixture.Browser.Request.Source);
+        Assert.Equal($"https://{host}/ru/front/auth", fixture.Browser.Request.Origin.AbsoluteUri);
+        Assert.Equal(0, fixture.Browser.Authorizations);
+        Assert.Equal(1, fixture.Handler.Calls);
+        Assert.Equal("https://api.cdnlibs.org/api/auth/me", fixture.Handler.Url);
+        Assert.Equal("Bearer " + fixture.Browser.Session, fixture.Handler.Authorization);
+        Assert.Equal(siteId, fixture.Handler.SiteId);
+        Assert.Equal("libsocial", account.Credential.Session.Kind);
+        Assert.Equal("42", account.Credential.Session.Subject);
+        Assert.Equal(fixture.Browser.Session, account.Credential.Session.AccessToken);
+        Assert.Equal("previous-password", (await fixture.Store.GetAccountAsync(host, previous.Id)).Credential.Password);
+        Assert.DoesNotContain(fixture.Browser.Session, fixture.Preferences.Values["cred-hosts"]);
+    }
+
+    [Theory]
+    [InlineData("{\"data\":{\"id\":0}}", 200)]
+    [InlineData("{\"data\":{\"name\":\"Guest\"}}", 200)]
+    [InlineData("private-response", 200)]
+    [InlineData("{\"data\":{\"id\":42}}", 401)]
+    public async Task LibSocialUnconfirmedProfileDoesNotReplaceAnExistingAccount(string response, int status)
+    {
+        var fixture = new Fixture(response);
+        fixture.Handler.Status = (HttpStatusCode)status;
+        var previous = await fixture.Store.SaveAccountAsync("ranobelib.me", new("previous", "previous-password"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("ranobelib.me", null));
+        Assert.Equal(previous.Id, (await fixture.Store.GetActiveAccountAsync("ranobelib.me")).Id);
+        Assert.Single(await fixture.Store.GetAccountsAsync("ranobelib.me"));
+        Assert.DoesNotContain("private", error.ToString());
+        Assert.False(fixture.Service.IsBusy);
+    }
+
+    [Fact]
+    public async Task LibSocialCancellationAndMissingTokenNeverReachProfileOrSave()
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        fixture.Browser.Cancel = true;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Service.SignInAsync("ranobelib.me", null));
+        fixture.Browser.Cancel = false;
+        fixture.Browser.Session = null;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("ranobelib.me", null));
+        Assert.Empty(await fixture.Store.GetAccountsAsync("ranobelib.me"));
+        Assert.Equal(0, fixture.Handler.Calls);
         Assert.False(fixture.Service.IsBusy);
     }
 
@@ -290,9 +346,11 @@ public sealed class AccountAuthServiceTests
         public BrowserSessionRequest Request;
         public string Session = "private-browser-session";
         public bool Cancel;
+        public int Authorizations;
         public TaskCompletionSource<bool> Release;
         public async Task<Uri> AuthorizeAsync(AccountAuthorizationRequest request, CancellationToken ct)
         {
+            Authorizations++;
             if (Release != null) await Release.Task.WaitAsync(ct);
             if (Cancel) throw new OperationCanceledException();
             var state = request.AuthorizationUri.Query.TrimStart('?').Split('&').Single(value => value.StartsWith("state=", StringComparison.Ordinal));
@@ -309,7 +367,7 @@ public sealed class AccountAuthServiceTests
 
     private sealed class Handler(string response) : HttpMessageHandler
     {
-        public string Url, Sid, Cookies, StrokiToken;
+        public string Url, Sid, Cookies, StrokiToken, Authorization, SiteId;
         public HttpStatusCode Status = HttpStatusCode.OK;
         public Func<int, HttpContent> ContentFactory;
         public int Calls;
@@ -317,6 +375,8 @@ public sealed class AccountAuthServiceTests
         {
             Calls++;
             Url = request.RequestUri.AbsoluteUri;
+            Authorization = request.Headers.Authorization?.ToString();
+            SiteId = request.Headers.TryGetValues("Site-Id", out var site) ? site.Single() : null;
             Sid = request.Headers.TryGetValues("Session-Id", out var sid) ? sid.Single() : null;
             Cookies = request.Headers.TryGetValues("Cookie", out var cookies) ? cookies.Single() : null;
             StrokiToken = request.Headers.TryGetValues("access-token", out var token) ? token.Single() : null;

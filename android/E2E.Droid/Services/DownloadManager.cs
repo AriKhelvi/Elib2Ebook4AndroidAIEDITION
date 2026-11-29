@@ -54,13 +54,16 @@ public sealed class DownloadRequest
     internal string CanonicalUrl(string url) => MirrorByUrl != null
         ? (MirrorByUrl.GetValueOrDefault(url)?.Canonicalize(new Uri(url)).AbsoluteUri ?? url)
         : SiteMirrorRegistry.Shared.Canonicalize(new Uri(url)).AbsoluteUri;
-    internal string SiteHostFor(string url) => GetterResolver.SiteHost(new Uri(CanonicalUrl(url)));
+    internal string CredentialHostFor(string url) => GetterResolver.CredentialHost(new Uri(CanonicalUrl(url)));
+    internal string AccountHostFor(string url) => AccountHostByUrl?.GetValueOrDefault(url) ?? CredentialHostFor(url);
 
     [System.Text.Json.Serialization.JsonIgnore] public string Login { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public string Password { get; init; }
     /// <summary>Ручной вход относится только к этому сайту, а не ко всем ссылкам задания.</summary>
     public string CredentialHost { get; init; }
     public IReadOnlyDictionary<string, string> AccountIdByHost { get; init; }
+    /// <summary>Явно сохранённый namespace аккаунта при повторе из истории; не поиск по алиасам.</summary>
+    public IReadOnlyDictionary<string, string> AccountHostByUrl { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] internal IReadOnlyDictionary<string, SiteAccount> AccountSnapshots { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] internal ILitnetSessionProvider CapturedLitnet { get; init; }
 
@@ -74,6 +77,21 @@ public sealed class DownloadRequest
     /// <summary>Диапазон глав по названиям (--start-name/--end-name).</summary>
     public string StartName { get; init; }
     public string EndName { get; init; }
+
+    internal static DownloadRequest FromHistory(BookRecord record, string textFormat)
+    {
+        var formats = record.Formats.Where(FormatSupport.All.Contains).ToList();
+        // Старые .org-записи ссылались на .me. Одинаковый id="legacy" может существовать в обоих списках.
+        var host = record.AccountHost ?? GetterResolver.SiteHost(new Uri(record.Url));
+        return new DownloadRequest
+        {
+            Urls = [record.Url], Formats = formats.Count > 0 ? formats : [FormatSupport.ForUrl(record.Url, textFormat)],
+            NoImage = record.NoImage,
+            AccountIdByHost = record.AccountId == null ? null : new Dictionary<string, string> { [host] = record.AccountId },
+            AccountHostByUrl = record.AccountId == null ? null : new Dictionary<string, string> { [record.Url] = host },
+            Start = record.Start, End = record.End, StartName = record.StartName, EndName = record.EndName
+        };
+    }
 }
 
 public enum DownloadState
@@ -524,7 +542,7 @@ public sealed class DownloadManager(
                                $"доп. файлы {options.Additional} [{string.Join(",", options.AdditionalTypes ?? [])}], таймаут {options.Timeout} с, " +
                                $"режим задержки {options.DelayMode}, своя задержка {options.CustomDelaySeconds} с, прокси {DiagnosticsRunner.MaskProxy(options.Proxy)}, логин {(options.Login != null ? "задан" : "нет")}");
                 DebugLine(job, $"Способ входа: {(options.LitnetSessionProvider != null ? "браузер Litnet" : options.SiteSession?.Kind ?? (options.Login != null ? "логин и пароль" : "без входа"))}; " +
-                    $"аккаунт зафиксирован на старте: {request.AccountSnapshots?.ContainsKey(request.SiteHostFor(url)) == true}");
+                    $"аккаунт зафиксирован на старте: {request.AccountSnapshots?.ContainsKey(request.AccountHostFor(url)) == true}");
                 var stage = System.Diagnostics.Stopwatch.StartNew();
 
                 var result = await BookPipeline.RunAsync(options, logger, p =>
@@ -786,19 +804,20 @@ public sealed class DownloadManager(
     /// </summary>
     private Options BuildOptions(DownloadRequest request, string url, string workDir)
     {
-        var host = request.SiteHostFor(url);
+        var host = request.CredentialHostFor(url);
+        var accountHost = request.AccountHostFor(url);
         var mirror = request.MirrorByUrl?.GetValueOrDefault(url);
-        var selected = request.AccountSnapshots?.GetValueOrDefault(host);
+        var selected = request.AccountSnapshots?.GetValueOrDefault(accountHost);
         var provider = request.AccountSnapshots != null ? request.CapturedLitnet : litnetSessions;
         var browserLogin = host == "litnet.com" && provider != null && mirror?.TrustCredentials != false
             && selected?.Credential.Session?.Kind != BrowserSiteSession.Kind;
-        var manualHost = request.CredentialHost ?? (request.Urls.Count > 0 ? request.SiteHostFor(request.Urls[0]) : null);
+        var manualHost = request.CredentialHost ?? (request.Urls.Count > 0 ? request.CredentialHostFor(request.Urls[0]) : null);
         var manual = host == manualHost && !string.IsNullOrWhiteSpace(request.Login) && !string.IsNullOrWhiteSpace(request.Password);
         var credential = manual ? new SiteCredential(request.Login, request.Password) : selected?.Credential;
         if (mirror?.TrustCredentials == false) credential = null;
         // Разделяем кэш даже при одинаковом адресе книги: права разных аккаунтов не смешиваются.
         var accountKey = credential == null ? null : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(host + "\n" + (selected?.Id ?? credential.Login ?? credential.Session?.Kind))));
+            System.Text.Encoding.UTF8.GetBytes(accountHost + "\n" + (selected?.Id ?? credential.Login ?? credential.Session?.Kind))));
         var additionalTypes = settings.AdditionalTypes
             .Select(t => Enum.TryParse<AdditionalTypeEnum>(t, true, out var type) ? (AdditionalTypeEnum?)type : null)
             .Where(t => t.HasValue)
@@ -812,7 +831,7 @@ public sealed class DownloadManager(
             Login = browserLogin ? null : NullIfEmpty(credential?.Login),
             Password = browserLogin ? null : credential?.Password,
             SiteSession = browserLogin || credential?.Session == null ? null :
-                new SiteAuthSession(credential.Session.Kind, credential.Session.AccessToken, host),
+                new SiteAuthSession(credential.Session.Kind, credential.Session.AccessToken, accountHost),
             LitnetSessionProvider = browserLogin ? provider.GetAsync : null,
             Proxy = NullIfEmpty(settings.Proxy),
             Timeout = settings.Timeout,
@@ -841,9 +860,20 @@ public sealed class DownloadManager(
     {
         var mirrors = request.Urls.Distinct(StringComparer.Ordinal)
             .ToDictionary(url => url, url => GetterResolver.ResolveMirror(new Uri(url)));
-        string Host(string url) => GetterResolver.SiteHost(mirrors[url]?.Canonicalize(new Uri(url)) ?? new Uri(url));
+        string Host(string url) => GetterResolver.CredentialHost(mirrors[url]?.Canonicalize(new Uri(url)) ?? new Uri(url));
+        var accountHosts = request.Urls.Distinct(StringComparer.Ordinal).ToDictionary(url => url,
+            url => request.AccountHostByUrl?.GetValueOrDefault(url) ?? Host(url), StringComparer.Ordinal);
+        foreach (var (url, accountHost) in accountHosts)
+        {
+            var targetHost = Host(url);
+            if (accountHost == targetHost) continue;
+            // Только явный старый повтор для двух официальных доменов MangaLib. Cookies не переносятся.
+            if (!((accountHost is "mangalib.me" or "mangalib.org") && (targetHost is "mangalib.me" or "mangalib.org"))
+                || request.AccountIdByHost?.GetValueOrDefault(accountHost) == null)
+                throw new InvalidOperationException("Сохранённый аккаунт относится к другому сайту. Выберите вход заново.");
+        }
         var accounts = new Dictionary<string, SiteAccount>(StringComparer.OrdinalIgnoreCase);
-        foreach (var host in request.Urls.Select(Host).Distinct())
+        foreach (var host in accountHosts.Values.Distinct(StringComparer.Ordinal))
         {
             var requestedId = request.AccountIdByHost?.GetValueOrDefault(host);
             var account = credentials == null ? null : requestedId == null
@@ -853,6 +883,9 @@ public sealed class DownloadManager(
                 throw new InvalidOperationException("Сохранённый аккаунт удалён. Выберите аккаунт во вкладке «Сайты» и запустите скачивание заново.");
             if (account != null) accounts[host] = account;
         }
+        foreach (var (url, accountHost) in accountHosts)
+            if (accountHost != Host(url) && accounts.GetValueOrDefault(accountHost)?.Credential.Session is { Kind: not "libsocial" })
+                throw new InvalidOperationException("Браузерный сеанс привязан к другому домену. Войдите на выбранном сайте заново.");
         ILitnetSessionProvider captured = null;
         if (litnetSessions != null && accounts.GetValueOrDefault("litnet.com")?.Credential.Session?.Kind != BrowserSiteSession.Kind
             && request.Urls.Any(url => Host(url) == "litnet.com" && mirrors[url]?.TrustCredentials != false))
@@ -879,6 +912,7 @@ public sealed class DownloadManager(
             FormatByUrl = request.FormatByUrl?.ToDictionary(p => p.Key, p => p.Value),
             Login = request.Login, Password = request.Password, CredentialHost = request.CredentialHost,
             AccountIdByHost = request.AccountIdByHost?.ToDictionary(p => p.Key, p => p.Value),
+            AccountHostByUrl = accountHosts,
             AccountSnapshots = accounts, CapturedLitnet = captured, MirrorByUrl = mirrors,
             NoImage = request.NoImage, Start = request.Start, End = request.End,
             StartName = request.StartName, EndName = request.EndName
@@ -891,7 +925,8 @@ public sealed class DownloadManager(
         Formats = request.FormatsFor(url).ToList(),
         NoImage = request.NoImage,
         AccountId = request.MirrorByUrl?.GetValueOrDefault(url)?.TrustCredentials == false ? null
-            : request.AccountSnapshots?.GetValueOrDefault(request.SiteHostFor(url))?.Id,
+            : request.AccountSnapshots?.GetValueOrDefault(request.AccountHostFor(url))?.Id,
+        AccountHost = request.AccountHostFor(url),
         Start = request.Start, End = request.End, StartName = request.StartName, EndName = request.EndName
     };
 

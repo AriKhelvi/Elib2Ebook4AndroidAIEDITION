@@ -55,6 +55,8 @@ public sealed class BookRecord
 
     /// <summary>Только внутренний идентификатор; данные входа остаются в SecureStorage.</summary>
     public string AccountId { get; set; }
+    /// <summary>Ключ сайта в SecureStorage. null у старых записей означает прежний SiteHost.</summary>
+    public string AccountHost { get; set; }
     public int? Start { get; set; }
     public int? End { get; set; }
     public string StartName { get; set; }

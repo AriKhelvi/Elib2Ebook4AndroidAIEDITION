@@ -130,7 +130,7 @@ public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBa
     {
         if (Config.Options.SiteSession is { } browserSession)
         {
-            if (!browserSession.Matches("libsocial", SystemUrl))
+            if (!LibSocialOAuth.MatchesSession(browserSession, SystemUrl))
                 throw new InvalidOperationException("Сохранённый сеанс предназначен для другого сайта. Выберите аккаунт заново.");
             await LibSocialOAuth.ValidateProfileAsync(Config.Client, SystemUrl.IdnHost, browserSession.AccessToken, Config.CancellationToken);
             Config.Client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", browserSession.AccessToken);
@@ -147,7 +147,7 @@ public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBa
 
         var challenge = Challenge(secret);
         var challengeUrl = AuthHost.MakeRelativeUri(
-            $"/auth/oauth/authorize?scope=&client_id=1&response_type=code&redirect_uri={redirectUri}&state={state}&code_challenge={challenge}&code_challenge_method=S256&prompt=consent");
+            $"/auth/oauth/authorize?scope=&client_id=1&response_type=code&redirect_uri={redirectUri}&state={state}&code_challenge={challenge}&code_challenge_method=S256&prompt=consent&iframe=false");
 
         var loginPage = await Config.Client.GetHtmlDocWithTriesAsync(challengeUrl);
         var loginForm = loginPage.QuerySelectorAll("form").FirstOrDefault(form => IsPostForm(form) && IsLoginForm(form));

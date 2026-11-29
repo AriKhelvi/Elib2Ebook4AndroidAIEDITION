@@ -18,7 +18,7 @@ public interface IAccountAuthorizationBrowser
         => throw new NotSupportedException("Захват сеанса в этом браузере не поддерживается.");
 }
 
-public enum BrowserSessionSource { LitresSid, YandexCookies, StrokiToken, BoostyAuthCookie, Universal }
+public enum BrowserSessionSource { LitresSid, YandexCookies, StrokiToken, BoostyAuthCookie, Universal, LibSocialToken }
 public sealed record BrowserSessionRequest(string Title, Uri Origin, BrowserSessionSource Source)
 {
     public IReadOnlyList<Uri> PageOrigins { get; init; } = [];
@@ -80,10 +80,11 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
             string token, kind, subject, profileName = null;
             if (LibSocialOAuth.Supports(host))
             {
-                var request = LibSocialOAuth.CreateAuthorization(host);
-                var callback = await browser.AuthorizeAsync(new($"Вход в {host}", request.AuthorizationUri, request.CallbackUri), ct);
+                // Сайт сам сохраняет контекст OAuth и выполняет возврат. Читаем текущий
+                // веб-сеанс только по кнопке пользователя после завершения входа.
+                token = await browser.CaptureSessionAsync(new($"Вход в {host}",
+                    LibSocialBrowserSession.StartUri(host), BrowserSessionSource.LibSocialToken), ct);
                 validationBudget = StartValidationBudget(client, ct);
-                token = await LibSocialOAuth.ExchangeAsync(client, request, callback, validationBudget.Token);
                 subject = await LibSocialOAuth.ValidateProfileAsync(client, host, token, validationBudget.Token);
                 kind = "libsocial";
             }

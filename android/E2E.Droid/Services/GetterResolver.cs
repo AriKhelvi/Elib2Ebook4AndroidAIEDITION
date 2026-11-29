@@ -140,6 +140,14 @@ public static class GetterResolver
     /// <summary>Основной сайт загрузчика: его зеркала делят ограничение запросов в одном запуске.</summary>
     internal static string SiteHost(Uri url)
     {
+        var host = CredentialHost(url);
+        // Общий API не делает хранилища входов и cookies разных доменов взаимозаменяемыми.
+        return host == "mangalib.org" ? "mangalib.me" : host;
+    }
+
+    /// <summary>Точный ключ входа загрузчика. Пользовательское зеркало использует исходный сайт.</summary>
+    internal static string CredentialHost(Uri url)
+    {
         url = SiteMirrorRegistry.Shared.Canonicalize(url);
         var site = url;
         try
@@ -158,8 +166,7 @@ public static class GetterResolver
         }
         var host = site.IdnHost.ToLowerInvariant();
         if (host.StartsWith("www.", StringComparison.Ordinal)) host = host[4..];
-        // MangaLibOrgGetter выделен в отдельный класс, но использует тот же сайт API (SiteId=1).
-        return host == "mangalib.org" ? "mangalib.me" : host;
+        return host;
     }
 
     public static Uri CanonicalSite(Uri url)

@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Elib2Ebook.DomainServices.Configs;
 
 namespace Elib2Ebook.ExternalServices.LibSocial;
 
@@ -20,6 +21,19 @@ public static class LibSocialOAuth
     public const string TokenEndpoint = "https://api.cdnlibs.org/api/auth/oauth/token";
     public static bool Supports(string host) => Hosts.Contains(host);
 
+    /// <summary>Только API-токен MangaLib общий у .me и .org; правила browser cookies не меняются.</summary>
+    public static bool MatchesSession(SiteAuthSession session, Uri site)
+    {
+        if (session == null || site is not { Scheme: "https", IsDefaultPort: true } || site.UserInfo.Length != 0)
+            return false;
+        var host = session.Host?.StartsWith("www.", StringComparison.OrdinalIgnoreCase) == true ? session.Host[4..] : session.Host;
+        var target = site.IdnHost.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? site.IdnHost[4..] : site.IdnHost;
+        if (!Supports(target)) return false;
+        if (session.Matches("libsocial", site)) return true;
+        return (host?.ToLowerInvariant() is "mangalib.me" or "mangalib.org") && (target is "mangalib.me" or "mangalib.org")
+            && session.Matches("libsocial", new Uri("https://" + host));
+    }
+
     public static LibSocialAuthorizationRequest CreateAuthorization(string host)
     {
         if (!Supports(host)) throw new ArgumentException("Сайт не поддерживает этот способ входа.");
@@ -29,7 +43,7 @@ public static class LibSocialOAuth
         var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         var address = new Uri("https://auth.lib.social/auth/oauth/authorize?scope=&client_id=1&response_type=code&redirect_uri="
             + Uri.EscapeDataString(callback.AbsoluteUri) + "&state=" + state + "&code_challenge=" + challenge
-            + "&code_challenge_method=S256&prompt=consent");
+            + "&code_challenge_method=S256&prompt=consent&iframe=false");
         return new(address, callback, state, verifier, DateTimeOffset.UtcNow);
     }
 

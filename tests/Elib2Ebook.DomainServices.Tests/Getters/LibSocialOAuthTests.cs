@@ -19,6 +19,7 @@ public sealed class LibSocialOAuthTests
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
         Assert.Contains("code_challenge=" + challenge, first.AuthorizationUri.Query);
         Assert.Contains("code_challenge_method=S256", first.AuthorizationUri.Query);
+        Assert.Contains("iframe=false", first.AuthorizationUri.Query);
         Assert.DoesNotContain(first.CodeVerifier, first.AuthorizationUri.AbsoluteUri);
         Assert.DoesNotContain(first.State, first.ToString());
     }

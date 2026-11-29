@@ -26,17 +26,7 @@ public sealed class BookActions(
             return false;
         }
 
-        var formats = record.Formats.Where(FormatSupport.All.Contains).ToList();
-
-        var started = await downloads.StartAsync(new DownloadRequest
-        {
-            Urls = [record.Url],
-            Formats = formats.Count > 0 ? formats : [FormatSupport.ForUrl(record.Url, settings.TextFormat)],
-            NoImage = record.NoImage,
-            AccountIdByHost = record.AccountId == null ? null : new Dictionary<string, string>
-            { [GetterResolver.SiteHost(new Uri(record.Url))] = record.AccountId },
-            Start = record.Start, End = record.End, StartName = record.StartName, EndName = record.EndName
-        });
+        var started = await downloads.StartAsync(DownloadRequest.FromHistory(record, settings.TextFormat));
 
         // Главный экран покажет, что качаем. Только если запустили именно мы: при двойном нажатии
         // второй вызов не должен подменять ссылку в поле

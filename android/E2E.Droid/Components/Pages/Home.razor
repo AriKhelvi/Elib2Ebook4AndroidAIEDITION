@@ -361,7 +361,7 @@
     private int UrlRows => Math.Clamp((Form.Urls ?? string.Empty).Count(c => c == '\n') + 1, 1, 6);
 
     private string CurrentHost => Uri.TryCreate(Formatting.ParseUrls(Form.Urls).FirstOrDefault(), UriKind.Absolute, out var uri)
-        ? GetterResolver.SiteHost(uri) : null;
+        ? GetterResolver.CredentialHost(uri) : null;
 
     /// <summary>Подпись под «Диапазон глав»: «Все главы» или заданные границы.</summary>
     private string RangeHint

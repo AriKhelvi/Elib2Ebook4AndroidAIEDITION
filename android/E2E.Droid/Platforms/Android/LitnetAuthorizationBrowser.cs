@@ -61,6 +61,7 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
         private readonly BrowserSessionCapture _sessionCapture;
         private CapturingWebViewClient _capturingClient;
         private Uri _currentUri;
+        private long _navigationGeneration;
         private readonly WebView _web;
         private readonly Label _host;
         private readonly Label _notice;
@@ -163,6 +164,7 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
         private void OnNavigating(object sender, WebNavigatingEventArgs args)
         {
             if (_completion.Task.IsCompleted) { args.Cancel = true; return; }
+            _navigationGeneration++;
             _currentUri = null;
             _confirmation.ClearPending();
             if (!Uri.TryCreate(args.Url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
@@ -233,7 +235,22 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
                 return;
             }
             string session;
-            if (_capture.Source == BrowserSessionSource.StrokiToken)
+            var generation = _navigationGeneration;
+            if (_capture.Source == BrowserSessionSource.LibSocialToken)
+            {
+                // Vue завершает callback через router.push без новой загрузки WebView.
+                // _currentUri подтверждает загруженный origin, а текущий путь берём из native.Url и JS location.
+                if (_web.Handler?.PlatformView is not global::Android.Webkit.WebView socialWeb
+                    || !Uri.TryCreate(socialWeb.Url, UriKind.Absolute, out var socialPage)
+                    || !LibSocialBrowserSession.CanCapturePage(socialPage, _capture.Origin.IdnHost))
+                {
+                    _notice.Text = "Завершите вход SocialLIB и вернитесь на страницу выбранного сайта. Затем нажмите «Перехватить токен».";
+                    return;
+                }
+                var raw = await _web.EvaluateJavaScriptAsync(LibSocialBrowserSession.CreateCaptureScript(_capture.Origin.IdnHost));
+                session = LibSocialBrowserSession.ParseCaptureResult(raw);
+            }
+            else if (_capture.Source == BrowserSessionSource.StrokiToken)
             {
                 // Известный ключ официального сайта. Пароль и содержимое форм не считываются.
                 var raw = await _web.EvaluateJavaScriptAsync("location.origin === 'https://stroki.mts.ru' ? localStorage.getItem('token') : null");
@@ -253,9 +270,11 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
                 _notice.Text = "Сеанс не найден. Войдите в личный аккаунт на сайте и нажмите кнопку ещё раз.";
                 return;
             }
-            if (_completion.Task.IsCompleted || !_capture.Matches(_currentUri)
+            if (_completion.Task.IsCompleted || generation != _navigationGeneration || !_capture.Matches(_currentUri)
                 || _web.Handler?.PlatformView is not global::Android.Webkit.WebView currentWeb
                 || !Uri.TryCreate(currentWeb.Url, UriKind.Absolute, out var current) || !_capture.Matches(current)) return;
+            if (_capture.Source == BrowserSessionSource.LibSocialToken
+                && !LibSocialBrowserSession.CanCapturePage(current, _capture.Origin.IdnHost)) return;
             _completion.TrySetResult(new(null, session));
         }
 
