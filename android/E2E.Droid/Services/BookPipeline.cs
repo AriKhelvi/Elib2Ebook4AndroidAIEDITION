@@ -259,7 +259,12 @@ public static class BookPipeline
             Stage("инициализация");
             await getter.Init();
             Stage("авторизация");
-            await getter.Authorize();
+            if (options.SiteSession?.Kind == BrowserSiteSession.Kind)
+            {
+                logger.LogInformation("Использую сохранённый браузерный сеанс сайта.");
+                await getter.AuthorizeBrowserSession();
+            }
+            else await getter.Authorize();
             ct.ThrowIfCancellationRequested();
 
             if (onPreview != null && SupportsPreview(getter.GetType()))

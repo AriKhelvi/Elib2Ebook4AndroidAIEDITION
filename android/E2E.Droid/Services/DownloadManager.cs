@@ -790,7 +790,8 @@ public sealed class DownloadManager(
         var mirror = request.MirrorByUrl?.GetValueOrDefault(url);
         var selected = request.AccountSnapshots?.GetValueOrDefault(host);
         var provider = request.AccountSnapshots != null ? request.CapturedLitnet : litnetSessions;
-        var browserLogin = host == "litnet.com" && provider != null && mirror?.TrustCredentials != false;
+        var browserLogin = host == "litnet.com" && provider != null && mirror?.TrustCredentials != false
+            && selected?.Credential.Session?.Kind != BrowserSiteSession.Kind;
         var manualHost = request.CredentialHost ?? (request.Urls.Count > 0 ? request.SiteHostFor(request.Urls[0]) : null);
         var manual = host == manualHost && !string.IsNullOrWhiteSpace(request.Login) && !string.IsNullOrWhiteSpace(request.Password);
         var credential = manual ? new SiteCredential(request.Login, request.Password) : selected?.Credential;
@@ -853,7 +854,8 @@ public sealed class DownloadManager(
             if (account != null) accounts[host] = account;
         }
         ILitnetSessionProvider captured = null;
-        if (litnetSessions != null && request.Urls.Any(url => Host(url) == "litnet.com" && mirrors[url]?.TrustCredentials != false))
+        if (litnetSessions != null && accounts.GetValueOrDefault("litnet.com")?.Credential.Session?.Kind != BrowserSiteSession.Kind
+            && request.Urls.Any(url => Host(url) == "litnet.com" && mirrors[url]?.TrustCredentials != false))
         {
             var id = request.AccountIdByHost?.GetValueOrDefault("litnet.com") ?? accounts.GetValueOrDefault("litnet.com")?.Id;
             captured = id == null ? await litnetSessions.CaptureAsync(CancellationToken.None)

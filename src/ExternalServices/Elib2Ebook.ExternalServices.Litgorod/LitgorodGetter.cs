@@ -39,7 +39,7 @@ public class LitgorodGetter(BookGetterConfig config) : GetterBase(config)
 
     public override async Task Init()
     {
-        var response = await Config.Client.GetWithTriesAsync(SystemUrl);
+        using var response = await Config.Client.GetWithTriesAsync(SystemUrl);
         var doc = await response.Content.ReadAsStringAsync().ContinueWith(t => t.Result.AsHtmlDoc());
 
         var csrf = doc.QuerySelector("[name=csrf-token]")?.Attributes["content"]?.Value;
@@ -48,19 +48,32 @@ public class LitgorodGetter(BookGetterConfig config) : GetterBase(config)
             throw new ArgumentException("Не удалось получить csrf-token", nameof(csrf));
         }
 
-        var cookies = response.Headers.SingleOrDefault(header => header.Key == "Set-Cookie").Value;
-        var xsrfCookie = cookies.FirstOrDefault(c => c.StartsWith("XSRF-TOKEN="));
-        if (xsrfCookie == null)
+        var browser = BrowserSiteSession.FromSiteAuthSession(Config.Options.SiteSession) != null;
+        var xsrfCookie = browser ? Config.GetBrowserCookie(SystemUrl, "XSRF-TOKEN")
+            : Config.CookieContainer.GetCookies(SystemUrl)["XSRF-TOKEN"]?.Value;
+        if (!browser && string.IsNullOrWhiteSpace(xsrfCookie) && response.Headers.TryGetValues("Set-Cookie", out var cookies))
+            xsrfCookie = cookies.FirstOrDefault(c => c.StartsWith("XSRF-TOKEN=", StringComparison.Ordinal))?.Split(';')[0]["XSRF-TOKEN=".Length..];
+        if (string.IsNullOrWhiteSpace(xsrfCookie))
         {
             throw new ArgumentException("Не удалось получить XSRF-TOKEN", nameof(xsrfCookie));
         }
 
-        var xsrf = HttpUtility.UrlDecode(xsrfCookie.Split(";")[0].Replace("XSRF-TOKEN=", ""));
+        var xsrf = HttpUtility.UrlDecode(xsrfCookie);
 
         Config.Client.DefaultRequestHeaders.Add("Accept", "application/json, text/plain, */*");
         Config.Client.DefaultRequestHeaders.Add("X-Requested-With", "XMLHttpRequest");
-        Config.Client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", csrf);
-        Config.Client.DefaultRequestHeaders.Add("X-XSRF-TOKEN", xsrf);
+        if (browser)
+        {
+            Config.SetBrowserHeader(SystemUrl, "X-CSRF-TOKEN", csrf);
+            Config.SetBrowserHeader(SystemUrl, "X-XSRF-TOKEN", xsrf);
+        }
+        else
+        {
+            Config.Client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+            Config.Client.DefaultRequestHeaders.Remove("X-XSRF-TOKEN");
+            Config.Client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", csrf);
+            Config.Client.DefaultRequestHeaders.Add("X-XSRF-TOKEN", xsrf);
+        }
     }
 
     public override async Task Authorize()

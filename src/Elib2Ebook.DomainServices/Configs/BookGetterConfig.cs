@@ -17,6 +17,7 @@ public class BookGetterConfig : IDisposable
     private readonly RequestPacer _pacer;
     private readonly List<HttpClient> _additionalClients = [];
     private readonly CookieContainer _anonymousMirrorCookies = new();
+    private BrowserSessionState _browserSessionState;
     private int _mirrorMetadataResponses;
     public SiteMirrorRoute MirrorRoute { get; private set; }
     public int MirrorMetadataResponses => Volatile.Read(ref _mirrorMetadataResponses);
@@ -38,6 +39,23 @@ public class BookGetterConfig : IDisposable
     public Action<int> ValidateSelectedChapterCount { get; set; }
 
     public CookieContainer CookieContainer { get; }
+
+    /// <summary>Cookie браузера для точного origin и пути; не раскрывает jar другим сайтам/зеркалам.</summary>
+    public string GetBrowserCookie(Uri uri, string name) => GetBrowserSessionState()?.GetCookie(uri, name);
+
+    /// <summary>Обновляет заголовок после ответа сайта только в уже разрешённом origin текущего задания.</summary>
+    public void SetBrowserHeader(Uri uri, string name, string value)
+    {
+        var state = GetBrowserSessionState() ?? throw new InvalidOperationException("Браузерный сеанс не выбран.");
+        state.SetHeader(uri, name, value);
+    }
+
+    /// <summary>Подтверждённый обмен cookie сайта на Bearer его API; произвольные origin не разрешаются.</summary>
+    public void SetBrowserApiHeader(Uri siteOrigin, Uri apiOrigin, string name, string value)
+    {
+        var state = GetBrowserSessionState() ?? throw new InvalidOperationException("Браузерный сеанс не выбран.");
+        state.SetApiHeader(siteOrigin, apiOrigin, name, value);
+    }
 
     public bool HasCredentials => !string.IsNullOrWhiteSpace(Options.Login) && !string.IsNullOrWhiteSpace(Options.Password);
 
@@ -80,6 +98,7 @@ public class BookGetterConfig : IDisposable
     private HttpClient CreateClientCore()
     {
         var options = Options;
+        var browserState = GetBrowserSessionState();
         var handler = new HttpClientHandler
         {
             AutomaticDecompression = DecompressionMethods.GZip |
@@ -88,6 +107,7 @@ public class BookGetterConfig : IDisposable
             AllowAutoRedirect = false,
             ServerCertificateCustomValidationCallback = (request, certificate, chain, errors) => ServerCertificateValidator(request, certificate, chain, errors),
             CookieContainer = MirrorRoute is { TrustCredentials: false } ? _anonymousMirrorCookies : CookieContainer,
+            UseCookies = browserState == null,
             Proxy = null,
             UseProxy = false
         };
@@ -99,6 +119,7 @@ public class BookGetterConfig : IDisposable
         }
 
         HttpMessageHandler transport = new CredentialHeaderScopeHandler(options) { InnerHandler = handler };
+        if (_browserSessionState != null) transport = new BrowserSessionHandler(_browserSessionState) { InnerHandler = transport };
         if (MirrorRoute != null) transport = new MirrorRoutingHandler(MirrorRoute, Logger, response =>
         {
             if (response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType is
@@ -132,5 +153,12 @@ public class BookGetterConfig : IDisposable
         DownloadDiagnostics.Register(client, Logger);
 
         return client;
+    }
+
+    private BrowserSessionState GetBrowserSessionState()
+    {
+        if (_browserSessionState != null) return _browserSessionState;
+        var snapshot = BrowserSiteSession.FromSiteAuthSession(Options.SiteSession);
+        return snapshot == null ? null : _browserSessionState = new BrowserSessionState(snapshot, CookieContainer, MirrorRoute is not { TrustCredentials: false });
     }
 }

@@ -17,7 +17,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.Litnet.Getters;
 
-public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(config)
+public abstract partial class LitnetGetterBase(BookGetterConfig config) : GetterBase(config)
 {
     private bool IsLitnet => SystemUrl.Host.Equals("litnet.com", StringComparison.OrdinalIgnoreCase);
     private Uri ApiUrl => new(IsLitnet ? "https://sapi.litnet.com/" : $"https://api.{SystemUrl.Host}/");
@@ -90,6 +90,7 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
     /// <exception cref="Exception"></exception>
     public override async Task Authorize()
     {
+        _booknetWebSession = false;
         ClearBookCache();
         _token = null;
         _sessionCacheKey = null;
@@ -426,6 +427,7 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
 
     private async Task<Book> GetCore(Uri url, bool includeSeries)
     {
+        if (_booknetWebSession) return await GetBooknetWebBook(url);
         EnsureSessionAccepted();
         var bookId = GetId(url);
 

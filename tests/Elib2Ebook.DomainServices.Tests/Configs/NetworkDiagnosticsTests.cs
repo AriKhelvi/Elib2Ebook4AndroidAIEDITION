@@ -30,6 +30,9 @@ public class NetworkDiagnosticsTests
             "https://private-user:private-password@example.org/v1/user/path-secret?user_token=query-secret&odd-secret=value-secret#fragment-secret")
         { Content = new StringContent("password=request-secret") };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "header-secret");
+        foreach (var name in BrowserSiteSession.AllowedHeaders.Where(name => name != "Authorization"))
+            request.Headers.TryAddWithoutValidation(name, "header-secret");
+        request.Headers.TryAddWithoutValidation("Cookie", "sid=cookie-secret");
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
 
         Assert.Equal(0, content.Reads);
@@ -210,6 +213,25 @@ public class NetworkDiagnosticsTests
         Assert.DoesNotContain("sensitive-value", LogText.Clean($"{{\"{name}\":\"sensitive-value\"}}"));
         var encoded = string.Concat(name.Select(ch => "%" + ((int)ch).ToString("x2")));
         Assert.DoesNotContain("sensitive-value", LogText.Clean($"https://example.org/?{encoded}=sensitive-value"));
+    }
+
+    [Theory]
+    [InlineData("Authorization")]
+    [InlineData("auth-token")]
+    [InlineData("access-token")]
+    [InlineData("Session-Id")]
+    [InlineData("X-Auth-Token")]
+    [InlineData("X-CSRF-Token")]
+    [InlineData("X-XSRF-Token")]
+    [InlineData("Cookie")]
+    public void UniversalBrowserHeadersAreRedactedIncludingContinuationAndEncodedQuery(string name)
+    {
+        Assert.DoesNotContain("private", LogText.Clean($"{name}: private-first, private-second; private-third"));
+        Assert.DoesNotContain("private", string.Join("\n", LogText.CleanLines([$"{name}: private-first", " private-second", "\tprivate-third"])));
+        Assert.DoesNotContain("private", string.Join("\n", LogText.CleanLines([$"{name}:", "private-on-next-line"])));
+        Assert.DoesNotContain("private", LogText.Clean($"{{\"{name}\":\"private-json\"}}"));
+        var encoded = string.Concat(name.Select(ch => "%" + ((int)ch).ToString("x2")));
+        Assert.DoesNotContain("private", LogText.Clean($"https://example.org/?{encoded}=private-query"));
     }
 
     private static HttpClient Client(ILogger log, HttpMessageHandler handler)

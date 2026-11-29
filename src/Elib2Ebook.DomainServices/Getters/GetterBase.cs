@@ -195,6 +195,12 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>Подготавливает загрузчик к сохранённому сеансу браузера без повторного входа.</summary>
+    public virtual Task AuthorizeBrowserSession()
+    {
+        return Task.CompletedTask;
+    }
+
     private static int GetIndexByName<T>(ICollection<T> toc, Func<T, string> selector, string name)
     {
         var result = toc

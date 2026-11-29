@@ -10,6 +10,17 @@ public sealed class CredentialHeaderScopeHandler(Options options) : DelegatingHa
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        // Снимок браузера уже проверен BrowserSessionHandler по конечному exact-origin.
+        // Имена API конкретных legacy-адаптеров здесь не должны обрезать универсальный сеанс.
+        if (options.SiteSession?.Kind == BrowserSiteSession.Kind)
+        {
+            if (!BrowserSessionHandler.WasAppliedTo(request))
+            {
+                request.Headers.Remove("Cookie");
+                foreach (var name in BrowserSiteSession.AllowedHeaders) request.Headers.Remove(name);
+            }
+            return base.SendAsync(request, cancellationToken);
+        }
         bool IsOrigin(string host) => request.RequestUri is { Scheme: "https", IsDefaultPort: true } uri
             && uri.IdnHost.Equals(host, StringComparison.OrdinalIgnoreCase) && uri.UserInfo.Length == 0;
         if (!IsOrigin("api.bookmate.ru")) request.Headers.Remove("auth-token");

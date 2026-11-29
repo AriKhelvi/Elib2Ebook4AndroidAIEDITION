@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace E2E.Droid.Services;
 
-/// <summary>Встроенное окно сайта: приложение видит только адрес возврата, не поля входа.</summary>
+/// <summary>Встроенное окно сайта: адрес OAuth либо явно подтверждённый снимок сеанса, без чтения полей входа.</summary>
 public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrowser, IAccountAuthorizationBrowser
 {
     private int _open;
@@ -17,7 +17,8 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
     public async Task<string> CaptureSessionAsync(BrowserSessionRequest request, CancellationToken ct)
         => (await OpenAsync(new(request.Title, request.Origin, null), request, ct)).Session;
 
-    private sealed record BrowserResult(Uri Callback, string Session);
+    private sealed record BrowserResult(Uri Callback, string Session)
+    { public override string ToString() => "BrowserResult { данные входа скрыты }"; }
 
     private async Task<BrowserResult> OpenAsync(AccountAuthorizationRequest request, BrowserSessionRequest capture, CancellationToken ct)
     {
@@ -57,6 +58,8 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
         private readonly TaskCompletionSource<BrowserResult> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly BrowserSessionRequest _capture;
         private readonly BrowserAuthorizationConfirmation _confirmation;
+        private readonly BrowserSessionCapture _sessionCapture;
+        private CapturingWebViewClient _capturingClient;
         private Uri _currentUri;
         private readonly WebView _web;
         private readonly Label _host;
@@ -69,6 +72,8 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
         {
             _request = request;
             _capture = capture;
+            if (capture?.Source == BrowserSessionSource.Universal)
+                _sessionCapture = new(capture.Origin, capture.PageOrigins);
             _confirmation = new(request.CallbackUri);
             Title = request.Title;
             var systemDark = Application.Current?.RequestedTheme == AppTheme.Dark;
@@ -136,6 +141,13 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
                     native.Settings.JavaScriptCanOpenWindowsAutomatically = false;
                     native.Settings.SetSupportMultipleWindows(false);
                     native.Settings.DomStorageEnabled = true;
+                    if (_sessionCapture != null && _web.Handler is Microsoft.Maui.Handlers.WebViewHandler handler)
+                    {
+                        _capturingClient?.Dispose();
+                        _capturingClient = new CapturingWebViewClient(handler, _sessionCapture);
+                        // Наследуем штатный клиент: Navigating/Navigated, ошибки и синхронизация cookies остаются MAUI.
+                        native.SetWebViewClient(_capturingClient);
+                    }
                 }
             };
             var layout = new Grid
@@ -156,10 +168,12 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
             if (!Uri.TryCreate(args.Url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
                 || uri.UserInfo.Length != 0)
             {
+                _sessionCapture?.BeginNavigation(null);
                 args.Cancel = true;
                 _notice.Text = "Открываются только защищённые HTTPS-страницы. Используйте вход на сайте.";
                 return;
             }
+            _sessionCapture?.BeginNavigation(uri);
             _host.Text = "https://" + uri.IdnHost + (uri.IsDefaultPort ? "" : ":" + uri.Port);
             if (_confirmation.ReceiveCallback(uri))
             {
@@ -174,6 +188,7 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
         {
             if (args.Result == WebNavigationResult.Success && Uri.TryCreate(args.Url, UriKind.Absolute, out var uri))
                 _currentUri = uri;
+            _sessionCapture?.CompleteNavigation(_currentUri, args.Result == WebNavigationResult.Success);
             if (args.Result != WebNavigationResult.Success && !_completion.Task.IsCompleted && !_confirmation.IsReady)
                 _notice.Text = "Страница входа не загрузилась. Проверьте подключение и откройте вход заново.";
         }
@@ -188,6 +203,28 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
                     _notice.Text = "Сайт ещё не завершил вход. Выполните вход и подтверждения на странице, затем нажмите «Перехватить токен».";
                 else
                     _completion.TrySetResult(new(callback, null));
+                return;
+            }
+            if (_sessionCapture != null)
+            {
+                if (_web.Handler?.PlatformView is not global::Android.Webkit.WebView native
+                    || !Uri.TryCreate(native.Url, UriKind.Absolute, out var visible)
+                    || !_sessionCapture.MatchesPage(visible) || !_sessionCapture.MatchesPage(_currentUri))
+                {
+                    _notice.Text = $"Вернитесь на {_capture.Origin.IdnHost} после завершения входа.";
+                    return;
+                }
+                try
+                {
+                    // Native CookieManager видит также HttpOnly. DOM, формы и хранилища IdP не опрашиваются.
+                    var snapshot = _sessionCapture.Capture(visible, native.Settings.UserAgentString,
+                        origin => global::Android.Webkit.CookieManager.Instance.GetCookie(origin.AbsoluteUri));
+                    // Перед фиксацией ещё раз убеждаемся, что вкладка осталась на выбранном сайте.
+                    if (_completion.Task.IsCompleted || !Uri.TryCreate(native.Url, UriKind.Absolute, out var latest)
+                        || latest != visible || !_sessionCapture.MatchesPage(_currentUri)) return;
+                    _completion.TrySetResult(new(null, snapshot.Serialize()));
+                }
+                catch (InvalidOperationException error) { _notice.Text = error.Message; }
                 return;
             }
             if (!_capture.Matches(_currentUri))
@@ -216,18 +253,41 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
                 _notice.Text = "Сеанс не найден. Войдите в личный аккаунт на сайте и нажмите кнопку ещё раз.";
                 return;
             }
+            if (_completion.Task.IsCompleted || !_capture.Matches(_currentUri)
+                || _web.Handler?.PlatformView is not global::Android.Webkit.WebView currentWeb
+                || !Uri.TryCreate(currentWeb.Url, UriKind.Absolute, out var current) || !_capture.Matches(current)) return;
             _completion.TrySetResult(new(null, session));
         }
 
-        public void Cancel() { _confirmation.Cancel(); _completion.TrySetCanceled(); }
+        public void Cancel() { _confirmation.Cancel(); _sessionCapture?.Stop(); _completion.TrySetCanceled(); }
         protected override bool OnBackButtonPressed() { Cancel(); return true; }
         protected override void OnDisappearing() { base.OnDisappearing(); Cancel(); }
 
         public void ReleaseWebView()
         {
+            _sessionCapture?.Stop();
             _web.Navigating -= OnNavigating;
             _web.Navigated -= OnNavigated;
             _web.Handler?.DisconnectHandler();
+            _capturingClient?.Dispose();
+            _capturingClient = null;
+        }
+    }
+
+    /// <summary>Наблюдение без подмены сетевых ответов; callback Android выполняется не на UI-потоке.</summary>
+    private sealed class CapturingWebViewClient(Microsoft.Maui.Handlers.WebViewHandler handler, BrowserSessionCapture capture)
+        : Microsoft.Maui.Platform.MauiWebViewClient(handler)
+    {
+        public override global::Android.Webkit.WebResourceResponse ShouldInterceptRequest(
+            global::Android.Webkit.WebView view, global::Android.Webkit.IWebResourceRequest request)
+        {
+            try
+            {
+                if (Uri.TryCreate(request?.Url?.ToString(), UriKind.Absolute, out var uri))
+                    capture.Observe(uri, request.RequestHeaders);
+            }
+            catch { /* Наблюдение не должно прерывать вход и печатать секретные заголовки в журнал. */ }
+            return base.ShouldInterceptRequest(view, request);
         }
     }
 }

@@ -5,8 +5,6 @@
 @inject DownloadManager Downloads
 @inject AppSettings Settings
 @inject FormState Form
-@inject CredentialStore Credentials
-@inject LitnetAuthService LitnetAuth
 @inject IBookStorage Storage
 @inject ILogStorage LogStorage
 @inject DiagnosticsRunner Diagnostics
@@ -204,48 +202,12 @@
             <p class="supporting-text flush">@FormatHint</p>
         </section>
 
-        <!-- Вход и диапазон глав -->
+        <p class="supporting-text">Сохранённый аккаунт сайта используется автоматически. <a href="/sites">Входы и аккаунты — в «Сайтах»</a>.</p>
+
+        <!-- Диапазон глав -->
+        @if (!_audio)
+        {
         <section class="card" aria-label="Параметры">
-            <button type="button" class="list-item two-line" aria-expanded="@(Form.ShowAuth ? "true" : "false")" @onclick="() => Form.ShowAuth = !Form.ShowAuth">
-                <span class="list-item-leading"><Icon Name="lock" /></span>
-                <span class="list-item-text">
-                    <span class="list-item-headline">Вход на сайт</span>
-                    <span class="list-item-supporting">@AuthHint</span>
-                </span>
-                <Icon Name="chevron" Class="@($"chevron {(Form.ShowAuth ? "open" : "")}")" />
-            </button>
-            @if (Form.ShowAuth)
-            {
-                <div class="expand-body">
-                    <SiteLoginPanel Host="@CurrentHost" />
-                    @if (CurrentHost != "litnet.com")
-                    {
-                    <div class="text-field">
-                        <label class="text-field-label" for="login">Логин</label>
-                        <input id="login" type="text" class="text-field-input" placeholder="Логин или почта" autocomplete="username" autocapitalize="off" spellcheck="false"
-                               @bind="Form.Login" @bind:event="oninput" @bind:after="() => Form.CredentialsAutoFilled = false" />
-                    </div>
-                    <div class="text-field has-trailing">
-                        <label class="text-field-label" for="password">Пароль</label>
-                        <input id="password" type="@(_showPassword ? "text" : "password")" class="text-field-input" autocomplete="current-password"
-                               @bind="Form.Password" @bind:event="oninput" @bind:after="() => Form.CredentialsAutoFilled = false" />
-                        <button type="button" class="icon-button text-field-trailing" aria-label="@(_showPassword ? "Скрыть пароль" : "Показать пароль")"
-                                @onclick="() => _showPassword = !_showPassword">
-                            <Icon Name="@(_showPassword ? "eye-off" : "eye")" />
-                        </button>
-                    </div>
-                    <label class="checkbox-row">
-                        <input type="checkbox" class="checkbox" @bind="Form.RememberCredentials" />
-                        <span>Запомнить для @(CurrentHost ?? "этого сайта")</span>
-                    </label>
-                    }
-                </div>
-            }
-
-            <hr class="divider" />
-
-            @if (!_audio)
-            {
             <button type="button" class="list-item two-line" aria-expanded="@(Form.ShowRange ? "true" : "false")" @onclick="() => Form.ShowRange = !Form.ShowRange">
                 <span class="list-item-leading"><Icon Name="range" /></span>
                 <span class="list-item-text">
@@ -303,8 +265,8 @@
                     }
                 </div>
             }
-            }
         </section>
+        }
 
         <!-- Скачать -->
         <div class="stack">
@@ -360,7 +322,6 @@
     /// <summary>Сайт из ссылки, для которого в этой сборке нет загрузчика; null — всё в порядке.</summary>
     private string _unsupportedHost;
 
-    private bool _showPassword;
     private bool _showLog;
 
     private static string FormatDescription(string format) => format switch
@@ -402,24 +363,6 @@
     private string CurrentHost => Uri.TryCreate(Formatting.ParseUrls(Form.Urls).FirstOrDefault(), UriKind.Absolute, out var uri)
         ? GetterResolver.SiteHost(uri) : null;
 
-    private bool HasSavedLogin => CurrentHost != null && CurrentHost == Form.CredentialsHost && !string.IsNullOrEmpty(Form.Login);
-
-    /// <summary>Подпись под «Вход на сайт»: что сейчас будет использовано.</summary>
-    private string AuthHint
-    {
-        get
-        {
-            if (CurrentHost == "litnet.com")
-                return LitnetAuth.HasSession ? "Litnet: вход выполнен" : "Litnet: вход для купленных книг";
-            if (HasSavedLogin && Form.CredentialsAutoFilled)
-            {
-                return $"Сохранён для {CurrentHost}: {Form.Login}";
-            }
-
-            return string.IsNullOrWhiteSpace(Form.Login) ? "Необязательно" : $"Логин: {Form.Login}";
-        }
-    }
-
     /// <summary>Подпись под «Диапазон глав»: «Все главы» или заданные границы.</summary>
     private string RangeHint
     {
@@ -442,10 +385,6 @@
     protected override async Task OnInitializedAsync()
     {
         Downloads.Changed += OnChanged;
-        LitnetAuth.Changed += OnChanged;
-        Credentials.Changed += OnCredentialsChanged;
-        try { await LitnetAuth.InitializeAsync(); }
-        catch (LitnetAuthStorageException error) { Toasts.Show(error.Message, ToastKind.Error, 8); }
         // Ссылка могла остаться в поле с прошлого раза (переход между вкладками) — сразу проверяем сайт и формат
         await CheckSite();
         SharedLinkInbox.Arrived += OnSharedLink;
@@ -484,55 +423,14 @@
         Downloads.Dismiss();
         await OnUrlsChanged();
 
-        // «Пропустить диалог скачивания»: формат уже выбран по сайту (CheckSite), логин подставлен — сразу качаем
+        // «Пропустить диалог скачивания»: формат уже выбран по сайту (CheckSite), сохранённый аккаунт выберет DownloadManager
         if (Settings.AutoStartOnShare)
         {
             await Start();
         }
     }
 
-    private async Task OnUrlsChanged()
-    {
-        await CheckSite();
-
-        // Подставляем сохранённый логин, когда в поле появилась ссылка на другой сайт
-        var host = CurrentHost;
-        if (Form.CredentialsHost != null && host != Form.CredentialsHost)
-        {
-            // Введённый вручную пароль также принадлежит предыдущему сайту.
-            Form.Login = Form.Password = string.Empty;
-            Form.CredentialsAutoFilled = false;
-            Form.CredentialsHost = null;
-        }
-        if (host == "litnet.com")
-        {
-            Form.Login = Form.Password = string.Empty;
-            Form.CredentialsAutoFilled = false;
-            Form.CredentialsHost = host;
-            return;
-        }
-        if (host == null || host == Form.CredentialsHost)
-        {
-            return;
-        }
-
-        var credential = await Credentials.GetAsync(host);
-        if (host != CurrentHost) return;
-        Form.CredentialsHost = host;
-        if (credential != null)
-        {
-            Form.Login = credential.Login;
-            Form.Password = credential.Password;
-            Form.CredentialsAutoFilled = true;
-        }
-        else if (Form.CredentialsAutoFilled)
-        {
-            // не тащим подставленный логин другого сайта; введённое вручную не трогаем
-            Form.Login = string.Empty;
-            Form.Password = string.Empty;
-            Form.CredentialsAutoFilled = false;
-        }
-    }
+    private Task OnUrlsChanged() => CheckSite();
 
     private async Task Paste()
     {
@@ -596,7 +494,7 @@
     }
 
     /// <summary>
-    /// Идёт Start(): проверки, сохранение логина, запрос разрешений. Второе нажатие «Скачать» (или авто-старт
+    /// Идёт Start(): проверки, запрос разрешений. Второе нажатие «Скачать» (или авто-старт
     /// по ссылке из «Поделиться» в это время) игнорируется. Обработчики Blazor идут в UI-потоке — хватает bool.
     /// </summary>
     private bool _starting;
@@ -664,17 +562,6 @@
             }
         }
 
-        var hasLogin = CurrentHost != "litnet.com" && !string.IsNullOrWhiteSpace(Form.Login) && !string.IsNullOrWhiteSpace(Form.Password);
-        if (hasLogin && !Form.CredentialsAutoFilled && Form.RememberCredentials && CurrentHost != null)
-        {
-            if (await Credentials.SaveAsync(CurrentHost, new SiteCredential(Form.Login.Trim(), Form.Password)))
-            {
-                Form.CredentialsHost = CurrentHost;
-                Form.CredentialsAutoFilled = true;
-            }
-            // Ошибка сохранения не мешает скачать книгу с уже введёнными логином и паролем.
-        }
-
         Form.Urls = string.Join('\n', urls);
         _showLog = false;
 
@@ -686,9 +573,6 @@
             FormatByUrl = urls.ToDictionary(u => u, u => _manual && u == _formatUrl
                 ? FormatSupport.Fit(_format, FormatSupport.IsComic(u), FormatSupport.IsAudio(u))
                 : FormatSupport.ForUrl(u, Settings.TextFormat)),
-            Login = hasLogin && !Form.CredentialsAutoFilled ? Form.Login : null,
-            Password = hasLogin && !Form.CredentialsAutoFilled ? Form.Password : null,
-            CredentialHost = CurrentHost,
             // Для CBZ «без картинок» не применяется (см. DownloadManager.BuildOptions) — архив вышел бы пустым
             NoImage = !Settings.Images,
             Start = start,
@@ -743,21 +627,9 @@
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
 
-    private void OnCredentialsChanged() => InvokeAsync(async () =>
-    {
-        if (Form.CredentialsAutoFilled)
-        {
-            Form.CredentialsHost = null;
-            await OnUrlsChanged();
-        }
-        StateHasChanged();
-    });
-
     public void Dispose()
     {
         Downloads.Changed -= OnChanged;
-        LitnetAuth.Changed -= OnChanged;
-        Credentials.Changed -= OnCredentialsChanged;
         SharedLinkInbox.Arrived -= OnSharedLink;
     }
 }

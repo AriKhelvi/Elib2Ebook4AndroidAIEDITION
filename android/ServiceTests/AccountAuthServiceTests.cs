@@ -1,11 +1,69 @@
 using System.Net;
 using E2E.Droid.Services;
 using Microsoft.Maui.Storage;
+using Elib2Ebook.Domain.Book;
+using Elib2Ebook.DomainServices.Configs;
+using Elib2Ebook.DomainServices.Getters;
 
 namespace ServiceTests;
 
 public sealed class AccountAuthServiceTests
 {
+    [Fact]
+    public async Task CatalogSiteWithoutProfileAdapterSavesSeparateProtectedBrowserSession()
+    {
+        SupportedSites.Configure([]);
+        Assert.True(AccountAuthService.Supports("browser-fixture.example"));
+        var fixture = new Fixture("{}");
+        fixture.Browser.Session = BrowserSnapshot("https://browser-fixture.example");
+        var previous = await fixture.Store.SaveAccountAsync("browser-fixture.example", new("reader", "password"));
+        var first = await fixture.Service.SignInAsync("browser-fixture.example", "Браузер");
+        var second = await fixture.Service.SignInAsync("browser-fixture.example", null);
+        Assert.Equal(BrowserSessionSource.Universal, fixture.Browser.Request.Source);
+        Assert.Equal("https://browser-fixture.example/", fixture.Browser.Request.Origin.AbsoluteUri);
+        Assert.Equal(BrowserSiteSession.Kind, first.Credential.Session.Kind);
+        Assert.Null(first.Credential.Session.Subject);
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.Equal("password", (await fixture.Store.GetAccountAsync("browser-fixture.example", previous.Id)).Credential.Password);
+        Assert.Equal(0, fixture.Handler.Calls);
+        Assert.DoesNotContain("private", string.Join("\n", fixture.Preferences.Values.Values));
+        Assert.DoesNotContain("private", first.ToString());
+    }
+
+    [Theory]
+    [InlineData("https://different.example")]
+    [InlineData(null)]
+    public async Task InvalidOrOtherSiteSnapshotIsNotSaved(string origin)
+    {
+        SupportedSites.Configure([]);
+        var fixture = new Fixture("{}");
+        fixture.Browser.Session = origin == null ? "private-invalid-json" : BrowserSnapshot(origin);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("browser-fixture.example", null));
+        Assert.Empty(await fixture.Store.GetAccountsAsync("browser-fixture.example"));
+        Assert.DoesNotContain("private", error.ToString());
+        Assert.False(fixture.Service.IsBusy);
+    }
+
+    [Fact]
+    public async Task CancelledGenericCapturePreservesSelectedAccountAndCannotReplaceUnknownIdentity()
+    {
+        SupportedSites.Configure([]);
+        var fixture = new Fixture("{}");
+        var previous = await fixture.Store.SaveAccountAsync("browser-fixture.example", new("reader", "password"));
+        fixture.Browser.Cancel = true;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Service.SignInAsync("browser-fixture.example", null));
+        Assert.Equal(previous.Id, (await fixture.Store.GetActiveAccountAsync("browser-fixture.example")).Id);
+        fixture.Browser.Cancel = false;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("browser-fixture.example", null, accountId: previous.Id));
+        Assert.Single(await fixture.Store.GetAccountsAsync("browser-fixture.example"));
+    }
+
+    private static string BrowserSnapshot(string origin) => new BrowserSiteSession
+    {
+        SiteOrigin = origin,
+        Scopes = [new() { Origin = origin, Cookie = "session=private-cookie" }]
+    }.Serialize();
+
     [Fact]
     public async Task BrowserSidIsSavedOnlyAfterAuthenticatedProfileAndDoesNotOverwriteOtherAccount()
     {
@@ -293,4 +351,10 @@ public sealed class AccountAuthServiceTests
             => Values.TryGetValue(key, out var value) ? (T)(object)value : defaultValue;
         public void Set<T>(string key, T value, string sharedName = null) => Values[key] = (string)(object)value;
     }
+}
+
+public sealed class BrowserFixtureGetter(BookGetterConfig config) : GetterBase(config)
+{
+    protected override Uri SystemUrl => new("https://browser-fixture.example/");
+    public override Task<Book> Get(Uri url) => throw new NotSupportedException();
 }

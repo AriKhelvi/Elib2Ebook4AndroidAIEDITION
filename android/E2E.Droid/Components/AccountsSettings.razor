@@ -8,7 +8,7 @@
     <h2 class="section-title">Входы на сайты</h2>
     <div class="card">
         <div class="expand-body">
-            <p class="card-note">Откройте сайт во встроенном браузере, войдите в аккаунт и нажмите «Перехватить токен». После проверки вход появится здесь.</p>
+            <p class="card-note">Откройте сайт во встроенном браузере, войдите в аккаунт и нажмите «Перехватить токен». Сохранённый сеанс появится здесь. Логин и пароль также можно ввести вручную.</p>
             <button type="button" class="btn btn-tonal" disabled="@_browserBusy" @onclick="AddCredential"><Icon Name="plus" Size="18" />Добавить вход</button>
         </div>
         @if (_editHost != null)
@@ -20,7 +20,7 @@
                         <span class="text-field-label">Сайт</span>
                         <select class="text-field-input" value="@_siteChoice" disabled="@_browserBusy" @onchange="ChooseSite">
                             <option value="">Выберите сайт</option>
-                            @foreach (var site in BrowserSites) { <option value="@site.Host">@site.Name — @site.Host</option> }
+                            @foreach (var site in _browserSites) { <option value="@site.Host">@site.Name — @site.Host</option> }
                             <option value="other">Другой сайт — логин и пароль</option>
                         </select>
                         <Icon Name="chevron" Class="select-field-icon" />
@@ -65,7 +65,7 @@
                     @if (BrowserSupported)
                     {
                         <button type="button" class="btn btn-tonal" disabled="@_browserBusy" @onclick="SignInThroughSite"><Icon Name="globe" Size="18" />@(_browserBusy ? "Открыт браузер…" : "Открыть сайт во встроенном браузере")</button>
-                        <p class="card-note">1. Войдите на сайте. 2. Нажмите «Перехватить токен» вверху браузера. Приложение проверит и сохранит сеанс; пароль из формы не считывается.</p>
+                        <p class="card-note">1. Войдите на сайте. 2. Нажмите «Перехватить токен» вверху браузера. Приложение сохранит сеанс; пароль из формы не считывается. Доступ к книге проверяется при скачивании.</p>
                         @if (_editSession == null)
                         {
                             <button type="button" class="btn btn-text" disabled="@_browserBusy" @onclick="() => _manualCredentials = !_manualCredentials">@(_manualCredentials ? "Скрыть ручной ввод" : "Ввести данные вручную")</button>
@@ -142,13 +142,7 @@
 </section>
 
 @code {
-    private static readonly (string Host, string Name)[] BrowserSites =
-    [
-        ("litnet.com", "Литнет"), ("litres.ru", "Литрес"), ("books.yandex.ru", "Яндекс Книги"),
-        ("stroki.mts.ru", "МТС Строки"), ("boosty.to", "Boosty"), ("ranobelib.me", "RanobeLib"),
-        ("mangalib.me", "MangaLib"), ("mangalib.org", "MangaLib.org"),
-        ("hentailib.me", "HentaiLib"), ("v2.slashlib.me", "SlashLib")
-    ];
+    private IReadOnlyList<(string Host, string Name)> _browserSites = [];
     private readonly CancellationTokenSource _lifetime = new();
     private IReadOnlyList<string> _hosts = [];
     private readonly Dictionary<string, IReadOnlyList<SiteAccount>> _accounts = [];
@@ -160,7 +154,7 @@
         : _siteChoice == "other" ? CredentialStore.NormalizeHost((_customSite ?? "").Contains("://", StringComparison.Ordinal) ? _customSite : "https://" + _customSite)
         : _siteChoice;
     private bool BrowserSupported => AccountAuthService.Supports(EditingHost);
-    private static string SiteName(string host) => BrowserSites.FirstOrDefault(site => site.Host == host).Name ?? host;
+    private string SiteName(string host) => _browserSites.FirstOrDefault(site => site.Host == host).Name ?? host;
     private IEnumerable<string> FilteredHosts => _hosts.Where(host => string.IsNullOrWhiteSpace(_search)
         || host.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
         || SiteName(host).Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
@@ -169,6 +163,11 @@
     protected override async Task OnInitializedAsync()
     {
         Credentials.Changed += OnCredentialsChanged;
+        _browserSites = await Task.Run(() => SupportedSites.Sites.Where(site => site.Available)
+            .Select(site => (Host: CredentialStore.NormalizeHost(site.Url), site.Name))
+            .Where(site => !string.IsNullOrEmpty(site.Host))
+            .DistinctBy(site => site.Host).OrderBy(site => site.Name, StringComparer.OrdinalIgnoreCase).ToArray());
+        if (_disposed) return;
         try { await LitnetAuth.InitializeAsync(_lifetime.Token); }
         catch (OperationCanceledException) { }
         catch { Toasts.Show("Не удалось прочитать сохранённый вход Litnet", ToastKind.Error); }
@@ -223,7 +222,7 @@
                 accountId: _editSession?.Subject == null ? null : _editAccountId);
             CloseEditor();
             await LoadCredentials();
-            Toasts.Show("Вход проверен и сохранён", ToastKind.Success, 3);
+            Toasts.Show("Сеанс сохранён", ToastKind.Success, 3);
         }
         catch (OperationCanceledException) { Toasts.Show("Вход отменён", ToastKind.Info, 3); }
         catch (Exception error) { Toasts.Show(error is InvalidOperationException ? error.Message : "Не удалось завершить вход через сайт", ToastKind.Error, 10); }

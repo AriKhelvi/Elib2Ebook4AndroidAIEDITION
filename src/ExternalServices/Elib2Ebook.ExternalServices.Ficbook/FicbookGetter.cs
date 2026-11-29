@@ -38,7 +38,9 @@ public class FicbookGetter(BookGetterConfig config) : GetterBase(config)
 
     public override async Task<Book> Get(Uri url)
     {
-        _server = AppUrl;
+        // Веб-сеанс действует только на том origin, где пользователь вошёл; зеркало не наследует его cookies.
+        var browser = BrowserSiteSession.FromSiteAuthSession(Config.Options.SiteSession);
+        _server = browser == null ? AppUrl : new Uri(browser.SiteOrigin);
         _unavailableServers.Clear();
         var slug = GetId(url);
         var path = $"/readfic/{Uri.EscapeDataString(slug)}";
@@ -166,7 +168,8 @@ public class FicbookGetter(BookGetterConfig config) : GetterBase(config)
     {
         // Проверяем реальным запросом; отдельные пробы увеличивали бы число обращений к защите.
         // После сбоя не дёргаем недоступное зеркало перед каждой следующей главой.
-        var servers = new[] { _server, _server == AppUrl ? SystemUrl : AppUrl }
+        var servers = (Config.Options.SiteSession?.Kind == BrowserSiteSession.Kind
+                ? new[] { _server } : new[] { _server, _server == AppUrl ? SystemUrl : AppUrl })
             .Where(server => !_unavailableServers.Contains(server)).ToArray();
         for (var i = 0; i < servers.Length; i++)
         {

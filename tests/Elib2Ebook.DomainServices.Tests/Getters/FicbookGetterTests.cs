@@ -13,6 +13,32 @@ public class FicbookGetterTests
     private const string BookHtml = "<html><head><title>Книга</title></head><body><h1>Книга</h1>" +
         "<a itemprop='author' href='/authors/123'>Автор</a><div itemprop='description'>Описание</div></body></html>";
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BrowserSessionKeepsCapturedOriginInsteadOfAnonymousMirrorFallback(bool challenge)
+    {
+        var handler = new Handler([Part(1, 1)]) { Override = challenge ? _ => Challenge() : null };
+        var session = new BrowserSiteSession
+        {
+            SiteOrigin = "https://ficbook.net",
+            Scopes = [new() { Origin = "https://ficbook.net", Cookie = "session=private-cookie" }]
+        };
+        using var getter = await CreateGetter(handler, new Options
+        {
+            SiteSession = new(BrowserSiteSession.Kind, session.Serialize(), "ficbook.net")
+        });
+        if (challenge) await Assert.ThrowsAnyAsync<HttpRequestException>(() => getter.Get(BookUri));
+        else
+        {
+            using var book = await getter.Get(BookUri);
+            Assert.Single(book.Chapters);
+        }
+        Assert.NotEmpty(handler.Requests);
+        Assert.All(handler.Requests, request => Assert.Equal("ficbook.net", request.Url.Host));
+        Assert.Equal(challenge ? 1 : 3, handler.Requests.Count);
+    }
+
     [Fact]
     public async Task UsesMobileApiAndCanonicalPublicLinks()
     {

@@ -3,6 +3,7 @@ using Elib2Ebook.ExternalServices.BooksYandex;
 using Elib2Ebook.ExternalServices.Boosty;
 using Elib2Ebook.ExternalServices.StrokiMts;
 using System.Text.Json;
+using Elib2Ebook.DomainServices.Configs;
 
 namespace E2E.Droid.Services;
 
@@ -17,24 +18,31 @@ public interface IAccountAuthorizationBrowser
         => throw new NotSupportedException("Захват сеанса в этом браузере не поддерживается.");
 }
 
-public enum BrowserSessionSource { LitresSid, YandexCookies, StrokiToken, BoostyAuthCookie }
+public enum BrowserSessionSource { LitresSid, YandexCookies, StrokiToken, BoostyAuthCookie, Universal }
 public sealed record BrowserSessionRequest(string Title, Uri Origin, BrowserSessionSource Source)
 {
+    public IReadOnlyList<Uri> PageOrigins { get; init; } = [];
     public bool Matches(Uri uri) => uri is { Scheme: "https", IsDefaultPort: true }
-        && uri.UserInfo.Length == 0 && uri.IdnHost == Origin.IdnHost;
+        && uri.UserInfo.Length == 0 && (uri.IdnHost == Origin.IdnHost || Source == BrowserSessionSource.Universal
+            && CredentialStore.NormalizeHost(uri.AbsoluteUri) == CredentialStore.NormalizeHost(Origin.AbsoluteUri));
 }
 
-/// <summary>Браузер подтверждает вход у сайта; сохраняется только результат проверенного обмена.</summary>
+/// <summary>Сохраняет подтверждённый провайдером вход или ограниченный снимок браузерного сеанса.</summary>
 public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthorizationBrowser browser,
-    Func<HttpClient> clientFactory = null)
+    Func<HttpClient> clientFactory = null, LitnetAuthService litnet = null)
 {
     private int _busy;
     public bool IsBusy => Volatile.Read(ref _busy) != 0;
-    public static bool Supports(string host) => LibSocialOAuth.Supports(host) || host is "litres.ru" or "books.yandex.ru" or "boosty.to" or "stroki.mts.ru";
+    public static bool Supports(string host) => HasProfileAdapter(host) || GetSite(host) != null;
+    private static bool HasProfileAdapter(string host) => LibSocialOAuth.Supports(host)
+        || host is "litnet.com" or "litres.ru" or "books.yandex.ru" or "boosty.to" or "stroki.mts.ru";
+    private static SiteEntry GetSite(string host) => SupportedSites.Sites.FirstOrDefault(site => site.Available
+        && CredentialStore.NormalizeHost(site.Url) == host);
 
     public async Task<SiteAccount> SignInAsync(string host, string name, CancellationToken ct = default, string accountId = null)
     {
-        if (!Supports(host)) throw new InvalidOperationException("Вход через сайт для этого сервиса ещё не поддерживается.");
+        host = CredentialStore.NormalizeHost(host?.Contains("://", StringComparison.Ordinal) == true ? host : "https://" + host);
+        if (!Supports(host)) throw new InvalidOperationException("В этой сборке нет загрузчика для выбранного сайта.");
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
             throw new InvalidOperationException("Окно входа уже открыто.");
         CancellationTokenSource validationBudget = null;
@@ -43,6 +51,30 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
             var existing = accountId == null ? null : await accounts.GetAccountAsync(host, accountId);
             if (accountId != null && string.IsNullOrEmpty(existing?.Credential.Session?.Subject))
                 throw new InvalidOperationException("Не удалось подтвердить владельца прежнего входа. Добавьте новый аккаунт отдельной записью.");
+            if (host == "litnet.com")
+            {
+                // Litnet reader API требует OAuth, а не только cookies страницы. Используем тот же браузер и кнопку подтверждения.
+                if (litnet == null) throw new InvalidOperationException("Откройте вход Litnet во вкладке «Сайты».");
+                await litnet.SignInAsync(ct);
+                return await accounts.GetAccountAsync(host, litnet.SelectedAccountId)
+                    ?? throw new InvalidOperationException("Не удалось прочитать сохранённый вход Litnet.");
+            }
+            if (!HasProfileAdapter(host))
+            {
+                if (accountId != null)
+                    throw new InvalidOperationException("Добавьте браузерный сеанс отдельной записью: сайт не подтвердил владельца прежнего входа.");
+                var site = GetSite(host);
+                var origin = new UriBuilder(site.Url) { Scheme = "https", Port = -1, Path = "/", Query = "", Fragment = "" }.Uri;
+                var captured = await browser.CaptureSessionAsync(new($"Вход в {site.Name}", origin, BrowserSessionSource.Universal), ct);
+                ct.ThrowIfCancellationRequested();
+                var snapshot = BrowserSiteSession.FromSiteAuthSession(new(BrowserSiteSession.Kind, captured, host));
+                // Наличие cookies не доказывает вход в личный аккаунт. Без Subject каждый захват — отдельная запись.
+                var sessionName = string.IsNullOrWhiteSpace(name) ? $"Сеанс {(await accounts.GetAccountsAsync(host)).Count + 1}" : name;
+                ct.ThrowIfCancellationRequested();
+                return await accounts.SaveAccountAsync(host, new(null, null, new(BrowserSiteSession.Kind, snapshot.Serialize())),
+                    sessionName)
+                    ?? throw new InvalidOperationException("Не удалось сохранить сеанс. Повторите после разблокировки устройства.");
+            }
             using var client = clientFactory?.Invoke() ?? new HttpClient(new HttpClientHandler
                 { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(45) };
             string token, kind, subject, profileName = null;

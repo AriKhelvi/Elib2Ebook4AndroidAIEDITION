@@ -10,10 +10,6 @@ namespace E2E.Droid.Services;
 public sealed class FormState
 {
     public string Urls { get; set; } = string.Empty;
-    public string Login { get; set; } = string.Empty;
-    public string Password { get; set; } = string.Empty;
-    public bool RememberCredentials { get; set; } = true;
-    public bool ShowAuth { get; set; }
     public bool ShowRange { get; set; }
     public bool RangeByName { get; set; }
     public string StartNum { get; set; } = string.Empty;
@@ -21,9 +17,4 @@ public sealed class FormState
     public string StartName { get; set; } = string.Empty;
     public string EndName { get; set; } = string.Empty;
 
-    /// <summary>Хост, для которого в форму подставлены сохранённые логин и пароль.</summary>
-    public string CredentialsHost { get; set; }
-
-    /// <summary>Логин в форме подставлен из хранилища, а не введён вручную.</summary>
-    public bool CredentialsAutoFilled { get; set; }
 }

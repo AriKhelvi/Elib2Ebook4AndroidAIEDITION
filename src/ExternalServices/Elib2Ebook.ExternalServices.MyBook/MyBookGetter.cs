@@ -25,6 +25,7 @@ public class MyBookGetter(BookGetterConfig config) : GetterBase(config)
     private const string IDENTIFIER = "47b17a4c8231a28f06c6c836d0b5f6f2134cb74d";
 
     private HttpClient _apiClient;
+    private bool _browserSession;
 
     private MyBookAuth _token = new()
     {
@@ -47,6 +48,7 @@ public class MyBookGetter(BookGetterConfig config) : GetterBase(config)
 
     private void SetAuthHeader(string method, Uri uri)
     {
+        if (_browserSession) return;
         var client = new OAuthRequest
         {
             Method = method,
@@ -89,6 +91,20 @@ public class MyBookGetter(BookGetterConfig config) : GetterBase(config)
         }
 
         _token = await response.Content.ReadFromJsonAsync<MyBookAuth>();
+    }
+
+    public override Task AuthorizeBrowserSession()
+    {
+        var snapshot = BrowserSiteSession.FromSiteAuthSession(Config.Options.SiteSession)
+            ?? throw new InvalidOperationException("Выберите браузерный сеанс MyBook.");
+        _browserSession = true;
+        _apiClient?.DefaultRequestHeaders.Remove("Authorization");
+        // OAuth 1 подписывает конкретные метод/URL/nonce. Заголовок из одной XHR не является
+        // переносимым токеном: читалка сайта использует собственные cookie и выданный EPUB-prefix.
+        foreach (var scope in snapshot.Scopes)
+            if (scope.Headers.TryGetValue("Authorization", out var value) && value.StartsWith("OAuth ", StringComparison.OrdinalIgnoreCase))
+                Config.SetBrowserHeader(new Uri(scope.Origin), "Authorization", null);
+        return Task.CompletedTask;
     }
 
     private static T GetNextData<T>(HtmlDocument doc, string node)
@@ -137,11 +153,23 @@ public class MyBookGetter(BookGetterConfig config) : GetterBase(config)
             Cover = await GetCover(details), Title = details.Name, Author = GetAuthor(details), Annotation = details.Annotation,
         };
 
-        var bookUrl = SystemUrl.MakeRelativeUri(details.BookFile);
-
-        SetAuthHeader("GET", bookUrl);
-        if (details.Type != "audio")
+        if (_browserSession && details.Type != "audio")
         {
+            if (!Config.Options.NoChapters)
+            {
+                var reader = await MyBookWebReader.DownloadAsync(Config.Client,
+                    new Uri(url.AbsoluteUri.TrimEnd('/') + "/reader/"), details.Id, Config.TempFolder.Path,
+                    !Config.Options.NoImage, Config.CancellationToken);
+                using (reader.File)
+                    book.Chapters = await FillChaptersFromEpub(reader.File, splitNumberedHeadings: true);
+                if (reader.IsPreview)
+                    Config.Logger.LogWarning("MyBook предоставил только ознакомительный фрагмент. Для полной книги проверьте доступ выбранного аккаунта на сайте.");
+            }
+        }
+        else if (details.Type != "audio")
+        {
+            var bookUrl = SystemUrl.MakeRelativeUri(details.BookFile);
+            SetAuthHeader("GET", bookUrl);
             using var response = await _apiClient.GetAsync(bookUrl);
             if (response.StatusCode != HttpStatusCode.OK)
             {
