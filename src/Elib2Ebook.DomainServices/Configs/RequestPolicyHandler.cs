@@ -61,6 +61,7 @@ public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, Htt
         HttpResponseMessage response;
         try
         {
+            var minimum = pacer.GetMinimumInterval(request.RequestUri);
             response = await pacer.SendAsync(() =>
             {
                 if (trace)
@@ -70,7 +71,11 @@ public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, Htt
                         (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 }
                 return SendNetworkAsync(request, cancellationToken);
-            }, cancellationToken);
+            }, cancellationToken, request.RequestUri, interval =>
+            {
+                if (minimum > TimeSpan.Zero)
+                    logger?.LogDebug("HTTP #{RequestId} интервал сайта: эффективный={Seconds} с; минимум={MinimumSeconds} с", requestId, interval.TotalSeconds, minimum.TotalSeconds);
+            });
         }
         catch (Exception error)
         {
@@ -93,6 +98,7 @@ public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, Htt
                     (long)Stopwatch.GetElapsedTime(networkStarted).TotalMilliseconds, response.Version,
                     DownloadDiagnostics.MediaType(response.Content), response.Content?.Headers.ContentLength, DownloadDiagnostics.RetryAfter(response));
             }
+            pacer.ObserveResponse(request.RequestUri, response);
             if (!IsRedirect(response.StatusCode) || response.Headers.Location == null)
             {
                 if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)

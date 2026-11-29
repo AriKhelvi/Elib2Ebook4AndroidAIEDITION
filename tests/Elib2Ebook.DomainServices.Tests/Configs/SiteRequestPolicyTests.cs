@@ -1,0 +1,160 @@
+using System.Net;
+using System.Net.Http.Headers;
+using Elib2Ebook.DomainServices.Configs;
+using Elib2Ebook.DomainServices.Extensions;
+
+namespace Elib2Ebook.DomainServices.Tests.Configs;
+
+public class SiteRequestPolicyTests
+{
+    [Fact]
+    public async Task BoovellFloorSurvivesNewJobsAndExplicitMirrorAndPreservesLongerUserDelay()
+    {
+        var clock = new Clock();
+        var policy = clock.Policy();
+        Assert.True(policy.RegisterSiteAlias(new Uri("https://boovell.ru"), new Uri("https://mirror.example")));
+        var starts = new List<TimeSpan>();
+        using var first = Client(clock, policy, 0, _ => { starts.Add(clock.Now); return Response(200); });
+        using var second = Client(clock, policy, 20, _ => { starts.Add(clock.Now); return Response(200); });
+        using var third = Client(clock, policy, 0, _ => { starts.Add(clock.Now); return Response(200); });
+        using var a = await first.GetAsync("https://boovell.ru/a");
+        using var b = await second.GetAsync("https://mirror.example/b");
+        using var c = await third.GetAsync("https://www.boovell.ru/c");
+        Assert.Equal(new[] { TimeSpan.Zero, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(35) }, starts);
+    }
+
+    [Fact]
+    public async Task MinimumDoesNotDelayUnrelatedHostsOrSimilarlyNamedDomains()
+    {
+        var clock = new Clock();
+        using var client = Client(clock, clock.Policy(), 0, _ => Response(200));
+        foreach (var host in new[] { "other.example", "boovell.ru.attacker.example", "notboovell.ru" })
+        {
+            using var a = await client.GetAsync($"https://{host}/1");
+            using var b = await client.GetAsync($"https://{host}/2");
+        }
+        Assert.Equal(TimeSpan.Zero, clock.Now);
+    }
+
+    [Theory]
+    [InlineData(418)]
+    [InlineData(429)]
+    public async Task RestrictionKeepsOriginalStatusStopsFollowingRequestsAndNewJobsUntilRetryAfter(int status)
+    {
+        var clock = new Clock();
+        var policy = clock.Policy();
+        policy.RegisterSiteAlias(new Uri("https://boovell.ru"), new Uri("https://mirror.example"));
+        var sent = 0;
+        using var first = Client(clock, policy, 0, _ =>
+        {
+            sent++;
+            var response = Response(status);
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(120));
+            return response;
+        });
+        var error = await Assert.ThrowsAsync<SiteRequestLimitException>(() => first.GetHtmlDocWithTriesAsync(new Uri("https://boovell.ru/a")));
+        Assert.Equal((HttpStatusCode)status, error.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(120), error.RetryAfter);
+        using var second = Client(clock, policy, 0, _ => { sent++; return Response(200); });
+        clock.Now += TimeSpan.FromSeconds(30);
+        var repeated = await Assert.ThrowsAsync<SiteRequestLimitException>(() => second.GetAsync("https://mirror.example/a"));
+        Assert.Equal(TimeSpan.FromSeconds(90), repeated.RetryAfter);
+        Assert.Equal(1, sent);
+        clock.Now += TimeSpan.FromSeconds(90);
+        using var response = await second.GetAsync("https://mirror.example/a");
+        Assert.Equal(2, sent);
+    }
+
+    [Fact]
+    public async Task DateRetryAfterAndMissingHeaderBothProduceBoundedCooldown()
+    {
+        var clock = new Clock();
+        var policy = clock.Policy();
+        using var first = Client(clock, policy, 0, _ =>
+        {
+            var response = Response(418);
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(clock.Utc.AddMinutes(3));
+            return response;
+        });
+        var error = await Assert.ThrowsAsync<SiteRequestLimitException>(() => first.GetAsync("https://boovell.ru/a"));
+        Assert.Equal(TimeSpan.FromMinutes(3), error.RetryAfter);
+        using var other = Client(clock, clock.Policy(), 0, _ => Response(418));
+        error = await Assert.ThrowsAsync<SiteRequestLimitException>(() => other.GetAsync("https://boovell.ru/a"));
+        Assert.Equal(TimeSpan.FromMinutes(30), error.RetryAfter);
+    }
+
+    [Fact]
+    public async Task Unrelated418IsNotMisclassifiedAsBoovellRestriction()
+    {
+        var clock = new Clock();
+        using var client = Client(clock, clock.Policy(), 0, _ => Response(418));
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetHtmlDocWithTriesAsync(new Uri("https://other.example/a")));
+        Assert.Equal((HttpStatusCode)418, error.StatusCode);
+    }
+
+    [Fact]
+    public async Task CancellingSiteWaitDoesNotSendAndReleasesBothGates()
+    {
+        var clock = new Clock();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hold = true;
+        var policy = new SiteRequestPolicy(() => clock.Now, async (delay, token) =>
+        {
+            if (hold)
+            {
+                waiting.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+            clock.Now += delay;
+        });
+        var sent = 0;
+        using var client = Client(clock, policy, 0, _ => { sent++; return Response(200); });
+        using var first = await client.GetAsync("https://boovell.ru/a");
+        using var cancellation = new CancellationTokenSource();
+        var pending = client.GetAsync("https://boovell.ru/b", cancellation.Token);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal(1, sent);
+        hold = false;
+        using var third = await client.GetAsync("https://boovell.ru/c").WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(2, sent);
+    }
+
+    [Fact]
+    public async Task ParallelJobsDispatchAtSharedIntervalsWithoutWaitingForResponses()
+    {
+        var clock = new Clock();
+        var policy = clock.Policy();
+        var starts = new List<TimeSpan>();
+        var allStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<HttpResponseMessage> Send(HttpRequestMessage request, CancellationToken token)
+        {
+            starts.Add(clock.Now);
+            if (starts.Count == 3) allStarted.SetResult();
+            await allStarted.Task.WaitAsync(TimeSpan.FromSeconds(3), token);
+            return Response(200);
+        }
+        using var first = new HttpClient(new RequestPolicyHandler(clock.Pacer(policy, 0), null, new Handler(Send)));
+        using var second = new HttpClient(new RequestPolicyHandler(clock.Pacer(policy, 0), null, new Handler(Send)));
+        var responses = await Task.WhenAll(first.GetAsync("https://boovell.ru/a"), second.GetAsync("https://boovell.ru/b"), first.GetAsync("https://boovell.ru/c"));
+        foreach (var response in responses) response.Dispose();
+        Assert.Equal(new[] { TimeSpan.Zero, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30) }, starts);
+    }
+
+    private static HttpResponseMessage Response(int status) => new((HttpStatusCode)status) { Content = new StringContent("<p>Ответ</p>") };
+    private static HttpClient Client(Clock clock, SiteRequestPolicy policy, int seconds, Func<HttpRequestMessage, HttpResponseMessage> send)
+        => new(new RequestPolicyHandler(clock.Pacer(policy, seconds), null, new Handler((request, _) => Task.FromResult(send(request)))));
+    private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => send(request, token);
+    }
+    private sealed class Clock
+    {
+        public TimeSpan Now;
+        public DateTimeOffset Utc => new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero) + Now;
+        public Task Wait(TimeSpan delay, CancellationToken token) { token.ThrowIfCancellationRequested(); Now += delay; return Task.CompletedTask; }
+        public SiteRequestPolicy Policy() => new(() => Now, Wait, () => Utc);
+        public RequestPacer Pacer(SiteRequestPolicy policy, int seconds) => new(() => TimeSpan.FromSeconds(seconds), () => Now, Wait, policy);
+    }
+}

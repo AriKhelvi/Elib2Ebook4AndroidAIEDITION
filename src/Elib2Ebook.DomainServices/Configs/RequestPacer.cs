@@ -10,18 +10,23 @@ public sealed class RequestPacer
     private readonly Func<TimeSpan> _now;
     private readonly Func<TimeSpan, CancellationToken, Task> _wait;
     private TimeSpan? _lastStart;
+    private readonly SiteRequestPolicy _sitePolicy;
 
     public RequestPacer(Options options)
         : this(() => GetInterval(options, Random.Shared.NextDouble())) { }
 
     /// <summary>Монотонные часы и ожидание можно подменить для проверки без настоящих пауз.</summary>
     public RequestPacer(Func<TimeSpan> interval, Func<TimeSpan> now = null,
-        Func<TimeSpan, CancellationToken, Task> wait = null)
+        Func<TimeSpan, CancellationToken, Task> wait = null, SiteRequestPolicy sitePolicy = null)
     {
         _interval = interval;
         _now = now ?? (() => Stopwatch.GetElapsedTime(0));
         _wait = wait ?? ((duration, token) => Task.Delay(duration, token));
+        _sitePolicy = sitePolicy ?? SiteRequestPolicy.Shared;
     }
+
+    public TimeSpan GetMinimumInterval(Uri uri) => _sitePolicy.GetMinimumInterval(uri);
+    public void ObserveResponse(Uri uri, HttpResponseMessage response) => _sitePolicy.ObserveResponse(uri, response);
 
     public static TimeSpan GetInterval(Options options, double sample)
     {
@@ -39,20 +44,25 @@ public sealed class RequestPacer
     }
 
     /// <summary>Начинает отправку под блокировкой, но ожидает сетевой ответ уже без неё.</summary>
-    public async Task<T> SendAsync<T>(Func<Task<T>> send, CancellationToken cancellationToken)
+    public async Task<T> SendAsync<T>(Func<Task<T>> send, CancellationToken cancellationToken, Uri uri = null,
+        Action<TimeSpan> onInterval = null)
     {
         ArgumentNullException.ThrowIfNull(send);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         Task<T> pending;
         try
         {
+            var interval = _interval();
+            var minimum = _sitePolicy.GetMinimumInterval(uri);
+            onInterval?.Invoke(interval > minimum ? interval : minimum);
             if (_lastStart.HasValue)
             {
-                var remaining = _interval() - (_now() - _lastStart.Value);
+                var remaining = interval - (_now() - _lastStart.Value);
                 if (remaining > TimeSpan.Zero)
                     await _wait(remaining, cancellationToken).ConfigureAwait(false);
             }
 
+            using var reservation = await _sitePolicy.EnterAsync(uri, interval, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             _lastStart = _now();
             // Следующий ожидающий не должен получить слот до фактического вызова отправки.

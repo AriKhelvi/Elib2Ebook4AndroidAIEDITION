@@ -121,6 +121,7 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         catch (OperationCanceledException) { throw; }
         // После ограничения частоты нельзя продолжать закачку остальных картинок как после обычного 404.
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests) { throw; }
+        catch (SiteRequestLimitException) { throw; }
         catch (Exception ex)
         {
             Config.CancellationToken.ThrowIfCancellationRequested();
