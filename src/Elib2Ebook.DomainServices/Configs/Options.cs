@@ -67,6 +67,10 @@ public class Options
     [Option("end-name", Required = false, HelpText = "Конечное название главы")]
     public string EndName { get; set; }
 
+    /// <summary>Заполняется загрузчиком при выборе диапазона; в настройки и секретные данные не входит.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ChapterSelection SelectedChapterRange { get; set; }
+
     [Option("temp", Required = false, HelpText = "Папка для временного хранения картинок")]
     public string TempPath { get; set; }
 

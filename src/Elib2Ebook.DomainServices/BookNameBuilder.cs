@@ -1,4 +1,5 @@
 using Elib2Ebook.Domain.Book;
+using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Extensions;
 using StringTokenFormatter;
 
@@ -6,6 +7,14 @@ namespace Elib2Ebook.DomainServices;
 
 public class BookNameBuilder
 {
+    public static string BuildFileStem(string pattern, Book book, ChapterSelection selection)
+    {
+        var suffix = selection?.FileSuffix ?? string.Empty;
+        // Диапазон добавляется после пользовательского шаблона и сохраняется
+        // даже при обрезке длинного имени; название внутри книги не меняется.
+        return Build(pattern, book).Crop(Math.Max(1, 100 - suffix.Length)) + suffix;
+    }
+
     public static string Build(string pattern, Book book)
     {
         var resolver = new InterpolatedStringResolver(StringTokenFormatterSettings.Default);

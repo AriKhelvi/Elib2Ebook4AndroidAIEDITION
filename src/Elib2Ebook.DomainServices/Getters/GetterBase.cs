@@ -412,17 +412,20 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         }
 
         IEnumerable<T> selected;
+        var firstPosition = 1;
         if (start.HasValue && end.HasValue)
         {
             var startIndex = start.Value >= 0 ? start.Value : toc.Count + start.Value + 1;
             var endIndex = end.Value >= 0 ? end.Value : toc.Count + end.Value;
 
             selected = toc.Skip(startIndex - 1).Take(endIndex - startIndex + 1);
+            firstPosition = Math.Max(1, startIndex);
         }
         else if (start.HasValue)
         {
             var startIndex = start.Value >= 0 ? start.Value : toc.Count + start.Value + 1;
             selected = toc.Skip(startIndex - 1);
+            firstPosition = Math.Max(1, startIndex);
         }
         else if (end.HasValue)
         {
@@ -433,8 +436,19 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
 
         // Проверяем оглавление до первого запроса главы, чтобы не тратить трафик
         // и не превращать превышение лимита в молча обрезанную книгу.
-        Config.ValidateSelectedChapterCount?.Invoke(selected.Count());
-        return selected;
+        var chapters = selected.ToList();
+        Config.ValidateSelectedChapterCount?.Invoke(chapters.Count);
+        // Не пересчитываем диапазон после загрузки: отказ одной главы не должен
+        // превратить выбранные 101–200 в ошибочную подпись 1–99.
+        Config.Options.SelectedChapterRange = chapters.Count > 0 &&
+            (start.HasValue || end.HasValue || startName.Length > 0 || endName.Length > 0)
+            ? new ChapterSelection(firstPosition, firstPosition + chapters.Count - 1,
+                selector(chapters[0]), selector(chapters[^1]))
+            : null;
+        Config.Logger?.LogDebug("Оглавление: найдено {Total}; выбрано {Selected}; позиции {First}–{Last}; названия {FirstTitle} / {LastTitle}",
+            toc.Count, chapters.Count, firstPosition, firstPosition + chapters.Count - 1,
+            chapters.Count == 0 ? null : selector(chapters[0]), chapters.Count == 0 ? null : selector(chapters[^1]));
+        return chapters;
     }
 
     private static HtmlDocument GetContent(EpubBook epubBook, EpubChapter epubChapter)
