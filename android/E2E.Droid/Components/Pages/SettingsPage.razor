@@ -417,6 +417,7 @@
                         <Icon Name="log" Size="18" />Сохранить журнал скачивания и запуска
                     </button>
                     <p id="download-log-status" class="supporting-text flush">@(HasStartupLog ? $"Есть журнал неудачного запуска. Сохранить в «{LogStorage.DestinationLabel}»" : Downloads.Log.Count == 0 ? "Журнала пока нет — сначала скачайте книгу" : $"Записей: {Downloads.Log.Count}. Файлом в «{LogStorage.DestinationLabel}»")</p>
+                    <AccountsExportDialog />
                     <button type="button" class="btn btn-outlined btn-block" disabled="@(!Diagnostics.CanClearLogs)" @onclick="ClearLogs">
                         Очистить логи
                     </button>

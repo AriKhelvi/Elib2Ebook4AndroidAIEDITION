@@ -21,6 +21,8 @@
     <Using Include="Microsoft.Maui.Storage" />
     <Compile Include="../E2E.Droid/Platforms/Android/ActivityResults.cs" Link="Shared/ActivityResults.cs" />
     <Compile Include="../E2E.Droid/Services/CredentialStore.cs" Link="Shared/CredentialStore.cs" />
+    <Compile Include="../E2E.Droid/Services/AccountExportFile.cs" Link="Shared/AccountExportFile.cs" />
+    <Compile Include="../E2E.Droid/Services/AccountExportService.cs" Link="Shared/AccountExportService.cs" />
     <Compile Include="../E2E.Droid/Services/LitnetAuthService.cs" Link="Shared/LitnetAuthService.cs" />
     <Compile Include="../E2E.Droid/Services/LitnetAccountSessionProvider.cs" Link="Shared/LitnetAccountSessionProvider.cs" />
     <Compile Include="../E2E.Droid/Services/AccountAuthService.cs" Link="Shared/AccountAuthService.cs" />

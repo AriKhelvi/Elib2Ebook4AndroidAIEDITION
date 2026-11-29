@@ -151,3 +151,71 @@ test('ошибка нативного чтения сохраняет палит
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(state.properties.size, 0);
 });
+
+function exportDialog(state) {
+    const listeners = new Map();
+    const opener = { isConnected: true, focus: () => { state.document.activeElement = opener; } };
+    const input = { value: 'synthetic-only', focus: () => { state.document.activeElement = input; } };
+    const dialog = {
+        open: false, showCalls: 0,
+        addEventListener: (name, handler) => {
+            assert.equal(listeners.has(name), false, 'повторная регистрация обработчика');
+            listeners.set(name, handler);
+        },
+        removeEventListener: (name, handler) => { if (listeners.get(name) === handler) listeners.delete(name); },
+        showModal: () => { dialog.open = true; dialog.showCalls++; },
+        close: () => { dialog.open = false; listeners.get('close')?.(); },
+        querySelector: () => input,
+        querySelectorAll: () => [input],
+        cancel: () => {
+            let prevented = false;
+            listeners.get('cancel')?.({ preventDefault: () => { prevented = true; } });
+            return prevented;
+        }
+    };
+    opener.focus();
+    return { dialog, input, opener, listeners };
+}
+
+test('диалог экспорта ставит фокус в поле, Escape очищает пароль и отменяет операцию', async () => {
+    const state = app(); const ui = exportDialog(state); const api = state.window.e2e.accountExportDialog;
+    const callbacks = [];
+    api.open(ui.dialog, { invokeMethodAsync: method => {
+        callbacks.push(method);
+        if (method === 'CancelExportDialog') api.close(ui.dialog);
+        return Promise.resolve();
+    } });
+    assert.equal(ui.dialog.open, true);
+    assert.equal(state.document.activeElement, ui.input);
+    api.open(ui.dialog, null); // Повторное нажатие не переоткрывает и не дублирует обработчики.
+    assert.equal(ui.dialog.showCalls, 1);
+    assert.equal(ui.dialog.cancel(), true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.input.value, '');
+    assert.equal(ui.dialog.open, false);
+    assert.equal(state.document.activeElement, ui.opener);
+    assert.deepEqual(callbacks, ['CancelExportDialog', 'OnExportDialogClosed']);
+});
+
+test('успех и Dispose очищают поле, освобождают регистрацию и возвращают фокус', async () => {
+    const state = app(); const ui = exportDialog(state); const api = state.window.e2e.accountExportDialog;
+    let closed = 0;
+    const receiver = { invokeMethodAsync: () => { closed++; return Promise.resolve(); } };
+    api.open(ui.dialog, receiver); api.close(ui.dialog);
+    assert.equal(ui.input.value, ''); assert.equal(closed, 1);
+    api.open(ui.dialog, receiver); ui.input.value = 'another-synthetic-value';
+    api.dispose(ui.dialog);
+    assert.equal(ui.input.value, ''); assert.equal(ui.listeners.size, 0); assert.equal(closed, 1);
+    assert.equal(ui.dialog.open, false); assert.equal(state.document.activeElement, ui.opener);
+    api.open(ui.dialog, receiver);
+    assert.equal(ui.listeners.size, 2); api.close(ui.dialog); assert.equal(closed, 2);
+});
+
+test('ошибка .NET callback при Escape не оставляет пароль или модальное окно', async () => {
+    const state = app(); const ui = exportDialog(state); const api = state.window.e2e.accountExportDialog;
+    api.open(ui.dialog, { invokeMethodAsync: () => Promise.reject(new Error('synthetic disconnected bridge')) });
+    ui.dialog.cancel();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.input.value, ''); assert.equal(ui.dialog.open, false);
+    assert.equal(state.document.activeElement, ui.opener);
+});

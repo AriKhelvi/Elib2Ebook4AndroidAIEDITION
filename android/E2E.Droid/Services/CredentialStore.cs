@@ -48,6 +48,35 @@ public sealed class CredentialStore(ISecureStorage secureStorage, IPreferences p
     public async Task<SiteAccount> GetAccountAsync(string host, string accountId)
         => (await GetAccountsAsync(host)).SingleOrDefault(account => account.Id == accountId);
 
+    /// <summary>Согласованный снимок только входов на сайты; ошибка чтения запрещает частичный экспорт.</summary>
+    public async Task<AccountExportSnapshot> CaptureForExportAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var hosts = ReadHosts().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            if (hosts.Length > AccountExportFile.MaximumHosts)
+                throw new AccountExportException("Сохранённых сайтов слишком много для одного экспорта.");
+            var sites = new List<AccountExportSite>();
+            foreach (var host in hosts)
+            {
+                ct.ThrowIfCancellationRequested();
+                var accounts = await ReadAccounts(host);
+                if (accounts.Items.Length == 0) continue;
+                sites.Add(new AccountExportSite(host, accounts.ActiveId,
+                    accounts.Items.Select(account => account with { IsActive = account.Id == accounts.ActiveId }).ToArray()));
+            }
+            ct.ThrowIfCancellationRequested();
+            var snapshot = new AccountExportSnapshot(DateTimeOffset.UtcNow, sites.ToArray());
+            AccountExportFile.Validate(snapshot);
+            return snapshot;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (AccountExportException) { throw; }
+        catch { throw new AccountExportException("Не удалось прочитать все сохранённые входы. Разблокируйте устройство и повторите экспорт."); }
+        finally { _gate.Release(); }
+    }
+
     internal async Task<bool> HasAccountsDocumentAsync(string host)
         => await secureStorage.GetAsync(AccountsPrefix + host) != null;
 

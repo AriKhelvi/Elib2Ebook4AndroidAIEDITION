@@ -39,6 +39,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<ILitnetAuthorizationBrowser>(services => services.GetRequiredService<AndroidLitnetAuthorizationBrowser>());
         builder.Services.AddSingleton<IAccountAuthorizationBrowser>(services => services.GetRequiredService<AndroidLitnetAuthorizationBrowser>());
         builder.Services.AddSingleton<AccountAuthService>();
+        builder.Services.AddSingleton<AccountExportService>();
         builder.Services.AddSingleton<MirrorStore>();
         builder.Services.AddSingleton<MirrorProbeService>();
         builder.Services.AddSingleton<LitnetAuthService>(services => new LitnetAuthService(

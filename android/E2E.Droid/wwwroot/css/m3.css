@@ -2043,6 +2043,28 @@ a.book-host {
     color: var(--md-inverse-error);
 }
 
+/* --- Защищённый экспорт входов: модальный диалог Material 3 ------------- */
+.account-export-dialog {
+    box-sizing: border-box;
+    width: min(440px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    padding: 24px;
+    border: 0;
+    border-radius: 28px;
+    background: var(--md-surface-container-high);
+    color: var(--md-on-surface);
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+.account-export-dialog::backdrop { background: rgba(0, 0, 0, .4); }
+.account-export-dialog form { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.account-export-dialog h2 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 400; }
+.account-export-dialog .text-field { min-width: 0; margin: 0; }
+.account-export-dialog .card-actions { padding: 0; justify-content: flex-end; flex-wrap: wrap; }
+.account-export-dialog .btn { min-height: 48px; white-space: normal; }
+.account-export-error { color: var(--md-error); font-size: 14px; line-height: 20px; margin: 0; }
+
 /* --- Ошибка Blazor (div из index.html, показывается самим Blazor) --------- */
 
 #blazor-error-ui {
