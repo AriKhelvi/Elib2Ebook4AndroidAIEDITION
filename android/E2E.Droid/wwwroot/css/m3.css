@@ -585,6 +585,15 @@ button.assist-chip:active::after,
     cursor: pointer;
 }
 
+.book-list-actions .btn {
+    min-height: 48px;
+    height: auto;
+    max-width: 100%;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    white-space: normal;
+}
+
 .btn:disabled {
     opacity: 0.38;
     cursor: default;
