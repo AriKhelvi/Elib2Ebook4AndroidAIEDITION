@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Xml.Linq;
 using Elib2Ebook.DomainServices.Builders;
 using Elib2Ebook.DomainServices.Configs;
@@ -13,6 +14,83 @@ public sealed class BookurukContentTests
     private static readonly Uri BookUrl = new("https://bookuruk.com/book/test");
     private static readonly XNamespace Fb = "http://www.gribuser.ru/xml/fictionbook/2.0";
     private static readonly XNamespace Xlink = "http://www.w3.org/1999/xlink";
+
+    [Theory]
+    [InlineData("'")]
+    [InlineData("\"")]
+    public async Task PublicReaderBase64AssignmentProducesReadableUnicodeWithoutExecutingScripts(string quote)
+    {
+        const string text = "<p>Привіт, читачу! Ёж и &lt;буквальный текст&gt;.</p><p><em>Вторая строка.</em></p>";
+        var logger = new DebugLogger();
+        using var config = Create(ProtectedScript(text, quote), logger: logger);
+        using var getter = new BookurukGetter(config);
+
+        using var book = await getter.Get(BookUrl);
+
+        Assert.Equal(text, Assert.Single(book.Chapters).Content);
+        Assert.DoesNotContain(logger.Messages, message => message.Contains("Привіт") || message.Contains("PHA+"));
+    }
+
+    [Fact]
+    public async Task DecodedReaderIsCleanedBeforeImagesAndBookExport()
+    {
+        var html = "<p>Настоящая глава.</p><img src='/chapter.jpg'><script>doNotRun()</script>" +
+                   "<style>service</style><template>Не текст книги</template>";
+        using var config = Create(ProtectedScript(html));
+        using var getter = new BookurukGetter(config);
+
+        using var book = await getter.Get(BookUrl);
+
+        var chapter = Assert.Single(book.Chapters);
+        Assert.Contains("Настоящая глава.", chapter.Content);
+        Assert.Single(chapter.Images);
+        Assert.DoesNotContain("<script", chapter.Content);
+        Assert.DoesNotContain("<style", chapter.Content);
+        Assert.DoesNotContain("<template", chapter.Content);
+        Assert.DoesNotContain("doNotRun", chapter.Content);
+    }
+
+    [Theory]
+    [InlineData("invalid-base64-secret!")]
+    [InlineData("/w==")]
+    [InlineData("")]
+    public async Task InvalidEmbeddedEncodingIsRejectedWithoutPayloadInError(string encoded)
+    {
+        using var config = Create("<script>document.getElementById('protected-text').innerHTML = decodeBase64('" + encoded + "');</script>");
+        using var getter = new BookurukGetter(config);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(BookUrl));
+
+        Assert.Contains("некорректный встроенный текст", error.Message);
+        Assert.DoesNotContain("secret", error.ToString());
+        Assert.Null(error.InnerException);
+    }
+
+    [Fact]
+    public async Task MultipleAssignmentsAreRejectedInsteadOfSilentlyChoosingOneChapter()
+    {
+        using var config = Create(ProtectedScript("<p>Первая версия.</p>") + ProtectedScript("<p>Другая версия.</p>"));
+        using var getter = new BookurukGetter(config);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(BookUrl));
+
+        Assert.Contains("некорректный встроенный текст", error.Message);
+    }
+
+    [Fact]
+    public async Task DecodedServiceOnlyContentStillCannotBecomeEmptyBook()
+    {
+        using var config = Create(ProtectedScript("<script>service()</script><p>&nbsp;</p>"));
+        using var getter = new BookurukGetter(config);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(BookUrl));
+
+        Assert.Contains("не вернул читаемый текст", error.Message);
+    }
+
+    private static string ProtectedScript(string html, string quote = "'")
+        => "<script>function decodeBase64(encodedText) { return decodeURIComponent(escape(atob(encodedText))); }" +
+           $"document.getElementById('protected-text').innerHTML = decodeBase64({quote}{Convert.ToBase64String(Encoding.UTF8.GetBytes(html))}{quote});</script>";
 
     // Синтетические варианты служебного контейнера, а не копии ответа сайта из журнала.
     [Theory]
@@ -125,7 +203,7 @@ public sealed class BookurukContentTests
                 (cover ? "<div class='single-prew__img'><img src='/cover.png'></div>" : "") +
                 (annotation == null ? "" : "<div class='single-prew__desc_anot'>" + annotation + "</div>")),
             "/book/chapters/123" => Html("<a class='read-chapters-item' href='/reader/123'>Глава 1</a>"),
-            "/reader/123" => Html("<div class='read-area'>" + content + "</div>", chapterStatus),
+            "/reader/123" => Html("<div id='protected-text' class='read-area'>" + content + "</div>", chapterStatus),
             "/chapter.jpg" or "/cover.png" => new HttpResponseMessage(imageStatus) { Content = new ByteArrayContent([255, 216, 255, 224]) },
             _ => throw new InvalidOperationException("Неожиданный запрос")
         }), options, logger);

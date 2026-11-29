@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.RegularExpressions;
 using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
@@ -11,6 +13,11 @@ namespace Elib2Ebook.ExternalServices.Bookuruk;
 
 public class BookurukGetter(BookGetterConfig config) : GetterBase(config)
 {
+    private const int MaxEncodedChapterChars = 8 * 1024 * 1024;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private static readonly Regex ProtectedTextAssignment = new(
+        "document\\.getElementById\\(\\s*['\"]protected-text['\"]\\s*\\)\\.innerHTML\\s*=\\s*decodeBase64\\(\\s*(?<quote>['\"])(?<data>[^'\"]*)\\k<quote>\\s*\\)",
+        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     protected override Uri SystemUrl => new("https://bookuruk.com/");
 
     protected override string GetId(Uri url)
@@ -175,11 +182,44 @@ public class BookurukGetter(BookGetterConfig config) : GetterBase(config)
         LogContentShape("chapter-before", content ?? doc.DocumentNode, containers.Count, 0);
         if (content == null)
             throw new InvalidOperationException($"Bookuruk не вернул текст главы ({url}); возможно ограничение доступа или изменение разметки.");
+        DecodeProtectedText(content);
         content.RemoveNodes("script, style, template");
         // Контейнер уже разобран как HTML: повторное декодирование меняет буквальный текст.
         var result = new HtmlDocument();
         result.LoadHtml(content.InnerHtml);
         return result;
+    }
+
+    private static void DecodeProtectedText(HtmlNode content)
+    {
+        var target = content.GetAttributeValue("id", "") == "protected-text"
+            ? content : content.QuerySelector("#protected-text");
+        if (target == null) return;
+        string encoded = null;
+        try
+        {
+            // На публичной странице reader этот присвоенный HTML является самой главой.
+            // Извлекаем только строковый литерал известного формата, JavaScript не выполняем.
+            foreach (var script in content.QuerySelectorAll("script"))
+            {
+                if (script.InnerHtml.Length > MaxEncodedChapterChars)
+                    throw new FormatException();
+                foreach (Match match in ProtectedTextAssignment.Matches(script.InnerHtml))
+                {
+                    if (encoded != null) throw new FormatException();
+                    encoded = match.Groups["data"].Value;
+                }
+            }
+            if (encoded == null) return;
+            if (encoded.Length == 0 || encoded.Length > MaxEncodedChapterChars)
+                throw new FormatException();
+            target.InnerHtml = StrictUtf8.GetString(Convert.FromBase64String(encoded));
+        }
+        catch (Exception error) when (error is FormatException or DecoderFallbackException or RegexMatchTimeoutException)
+        {
+            // Не включаем литерал/текст главы и исключение декодировщика в журнал.
+            throw new InvalidOperationException("Bookuruk вернул некорректный встроенный текст главы. Неполная книга не будет сохранена.");
+        }
     }
 
     private void LogContentShape(string stage, HtmlNode content, int containers, int savedImages)
