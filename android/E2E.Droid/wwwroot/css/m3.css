@@ -624,7 +624,9 @@ button.assist-chip:active::after,
 }
 
 /* Подписи действий в настройках читаются целиком и при крупном системном шрифте. */
-.settings-page .btn {
+.settings-page .btn,
+.account-settings .btn,
+.litnet-login-panel .btn {
     min-height: 40px;
     height: auto;
     padding-top: 10px;
@@ -632,6 +634,29 @@ button.assist-chip:active::after,
     white-space: normal;
     text-align: center;
     overflow-wrap: anywhere;
+    max-width: 100%;
+}
+
+.account-settings .btn,
+.litnet-login-panel .btn {
+    min-height: 48px;
+    border-radius: 24px;
+}
+
+.account-settings .expand-body {
+    padding-top: 16px;
+}
+
+.account-settings .expand-body .card-note,
+.litnet-login-panel .card-note,
+.litnet-login-panel .supporting-text {
+    padding: 0;
+}
+
+.litnet-login-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
 }
 
 .settings-page .btn-block {
@@ -756,6 +781,97 @@ button.assist-chip:active::after,
 
 .text-field.has-trailing .text-field-input {
     padding-right: 4px;
+}
+
+/* Зеркала используют общий M3-слой: отдельные CSS-isolation bundles в WebView не подключены. */
+.mirror-title {
+    margin: 0;
+    font-size: 22px;
+    line-height: 28px;
+    font-weight: 400;
+}
+
+.mirror-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    margin-top: 8px;
+    min-width: 0;
+}
+
+.mirror-select .text-field-input,
+.select-field .text-field-input {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    padding-right: 48px;
+    cursor: pointer;
+}
+
+.mirror-select option,
+.select-field option {
+    color: var(--md-on-surface);
+    background: var(--md-surface-container);
+}
+
+.mirror-select-icon,
+.select-field-icon {
+    position: absolute;
+    right: 16px;
+    pointer-events: none;
+    color: var(--md-on-surface-variant);
+}
+
+.mirror-settings .mirror-trust {
+    padding: 0;
+    min-height: 48px;
+    align-items: flex-start;
+}
+
+.mirror-trust .switch {
+    margin-top: 8px;
+}
+
+.mirror-item {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--md-outline-variant);
+    overflow-wrap: anywhere;
+}
+
+.mirror-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.mirror-form-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.mirror-settings .btn {
+    min-height: 48px;
+    height: auto;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    border-radius: 24px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.mirror-status {
+    margin: 0;
+    padding: 12px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--md-outline-variant);
+    color: var(--md-on-surface);
+    font-size: 14px;
+    line-height: 20px;
+    overflow-wrap: anywhere;
 }
 
 /* Обычный M3 slider: трек 4 px, круглый ползунок 20 px, область касания 48 px.
@@ -1081,7 +1197,8 @@ label.list-item {
     overflow-wrap: anywhere;
 }
 
-.settings-page .list-item-headline {
+.settings-page .list-item-headline,
+.account-settings .list-item-headline {
     white-space: normal;
     overflow-wrap: anywhere;
 }

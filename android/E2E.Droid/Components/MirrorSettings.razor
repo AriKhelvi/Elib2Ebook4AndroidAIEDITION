@@ -3,57 +3,77 @@
 @inject MirrorProbeService Probe
 @implements IDisposable
 
-<section class="card" aria-label="Пользовательские зеркала">
-    <h2>Зеркала сайтов</h2>
-    <p>Добавьте новый адрес сайта, для которого уже есть загрузчик. Активное зеркало используется и для ссылок с основного адреса. Отдельные серверы API и изображений остаются прежними.</p>
+<section class="card card-padded mirror-settings" aria-labelledby="mirror-title">
+    <h2 id="mirror-title" class="mirror-title">Зеркала сайтов</h2>
+    <p class="card-subtitle">Добавьте другой адрес поддерживаемого сайта. После выбора зеркала ссылки на основной сайт тоже будут открываться через него.</p>
     @if (Mirrors.LoadWarning != null)
     {
-        <p role="status">@Mirrors.LoadWarning</p>
+        <p class="mirror-status" role="status">@Mirrors.LoadWarning</p>
     }
     @foreach (var binding in Mirrors.Bindings)
     {
         <div class="mirror-item" @key="binding.Id">
-            <strong>@(new Uri(binding.CanonicalOrigin).Host) → @(new Uri(binding.MirrorOrigin).Host)</strong>
-            <p>@(binding.Active ? "Активное зеркало" : "Не выбрано для основного адреса") · @(binding.TrustCredentials ? "Вход разрешён" : "Без входа")</p>
+            <strong class="card-title">@(new Uri(binding.CanonicalOrigin).Host) → @(new Uri(binding.MirrorOrigin).Host)</strong>
+            <p class="card-subtitle">@(binding.Active ? "Активное зеркало" : "Не выбрано для основного адреса") · @(binding.TrustCredentials ? "Вход разрешён" : "Без входа")</p>
             <div class="mirror-actions">
-                <button type="button" class="btn outlined" @onclick="() => Select(binding)">@(binding.Active ? "Основной адрес" : "Сделать активным")</button>
-                <button type="button" class="btn text" @onclick="() => Edit(binding)">Изменить</button>
-                <button type="button" class="btn text" @onclick="() => Remove(binding.Id)">Удалить</button>
+                <button type="button" class="btn btn-outlined" disabled="@_busy" @onclick="() => Select(binding)">@(binding.Active ? "Основной адрес" : "Сделать активным")</button>
+                <button type="button" class="btn btn-text" disabled="@_busy" @onclick="() => Edit(binding)">Изменить</button>
+                <button type="button" class="btn btn-text btn-danger" disabled="@_busy" @onclick="() => Remove(binding.Id)">Удалить</button>
             </div>
         </div>
     }
     <div class="mirror-fields">
-        <label>Сайт
-            <select @bind="_canonicalUrl" disabled="@_busy" aria-label="Сайт для зеркала">
+        <div class="text-field mirror-select @(_busy ? "disabled" : "")">
+            <label class="text-field-label" for="mirror-site">Сайт</label>
+            <select id="mirror-site" class="text-field-input" @bind="_canonicalUrl" @bind:after="ResetTrust" disabled="@_busy">
                 <option value="">Выберите сайт</option>
                 @foreach (var site in SupportedSites.MirrorCandidates)
                 {
                     <option value="@site.Url">@site.Name</option>
                 }
             </select>
+            <Icon Name="chevron" Class="mirror-select-icon" />
+        </div>
+        <div class="text-field @(_busy ? "disabled" : "")">
+            <label class="text-field-label" for="mirror-address">Адрес зеркала</label>
+            <input id="mirror-address" class="text-field-input" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://mirror.example" @bind="_mirrorUrl" @bind:event="oninput" @bind:after="ResetTrust" disabled="@_busy" />
+        </div>
+        <div class="field">
+            <div class="text-field @(_busy ? "disabled" : "")">
+                <label class="text-field-label" for="mirror-book">Книга для проверки</label>
+                <input id="mirror-book" class="text-field-input" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://…" aria-describedby="mirror-book-hint" @bind="_bookUrl" @bind:event="oninput" disabled="@_busy" />
+            </div>
+            <p id="mirror-book-hint" class="supporting-text">Необязательно. Ссылка на общедоступную книгу этого сайта или зеркала. Проверка выполняется без входа.</p>
+        </div>
+        <label class="list-item two-line mirror-trust">
+            <span class="list-item-text">
+                <span id="mirror-trust-label" class="list-item-headline wrap">Разрешить вход на зеркало</span>
+                <span id="mirror-trust-hint" class="list-item-supporting">Включайте только для адреса, которому доверяете: его владелец получит данные входа. По умолчанию зеркало работает без аккаунта.</span>
+            </span>
+            <input type="checkbox" role="switch" class="switch" aria-labelledby="mirror-trust-label" aria-describedby="mirror-trust-hint" @bind="_trust" disabled="@_busy" />
         </label>
-        <label>Адрес зеркала
-            <input type="url" inputmode="url" placeholder="https://mirror.example" @bind="_mirrorUrl" disabled="@_busy" />
-        </label>
-        <label>Публичная книга для проверки
-            <input type="url" inputmode="url" placeholder="Ссылка на книгу этого сайта или зеркала" @bind="_bookUrl" disabled="@_busy" />
-        </label>
-        <label class="mirror-trust"><input type="checkbox" @bind="_trust" disabled="@_busy" />
-            Я доверяю этому адресу и разрешаю отправлять на него данные входа
-        </label>
-        <p class="supporting-text">По умолчанию зеркало работает без аккаунта. Это отдельный домен: его владелец получит данные входа, если разрешить вход. Проверка ниже всегда выполняется без аккаунта.</p>
-        <div class="mirror-actions">
-            <button type="button" class="btn outlined" disabled="@(_busy || string.IsNullOrWhiteSpace(_canonicalUrl) || string.IsNullOrWhiteSpace(_mirrorUrl) || string.IsNullOrWhiteSpace(_bookUrl))" @onclick="Check">Проверить карточку</button>
+        <div class="mirror-form-actions">
+            <button type="button" class="btn btn-outlined" disabled="@(_busy || string.IsNullOrWhiteSpace(_canonicalUrl) || string.IsNullOrWhiteSpace(_mirrorUrl) || string.IsNullOrWhiteSpace(_bookUrl))" @onclick="Check">
+                @if (_busy)
+                {
+                    <span class="spinner" aria-hidden="true"></span>
+                }
+                @(_busy ? "Проверяю…" : "Проверить карточку")
+            </button>
             @if (_busy)
             {
-                <button type="button" class="btn text" @onclick="Cancel">Отменить проверку</button>
+                <button type="button" class="btn btn-text" @onclick="Cancel">Отменить проверку</button>
             }
-            <button type="button" class="btn filled" disabled="@(_busy || string.IsNullOrWhiteSpace(_canonicalUrl) || string.IsNullOrWhiteSpace(_mirrorUrl))" @onclick="Save">Сохранить и выбрать</button>
+            <button type="button" class="btn btn-filled" disabled="@(_busy || string.IsNullOrWhiteSpace(_canonicalUrl) || string.IsNullOrWhiteSpace(_mirrorUrl))" @onclick="Save">@(_editingId == null ? "Сохранить и выбрать" : "Сохранить изменения")</button>
+            @if (_editingId != null)
+            {
+                <button type="button" class="btn btn-text" disabled="@_busy" @onclick="ResetForm">Отменить изменение</button>
+            }
         </div>
     </div>
     @if (!string.IsNullOrWhiteSpace(_message))
     {
-        <p role="status" aria-live="polite">@_message</p>
+        <p class="mirror-status" role="status" aria-live="polite">@_message</p>
     }
 </section>
 
@@ -62,6 +82,7 @@
     private string _mirrorUrl = "";
     private string _bookUrl = "";
     private string _message;
+    private string _editingId;
     private bool _trust;
     private bool _busy;
     private CancellationTokenSource _cancellation;
@@ -70,15 +91,31 @@
     private void OnChanged() => _ = InvokeAsync(StateHasChanged);
     private void Edit(SiteMirrorBinding binding)
     {
+        _editingId = binding.Id;
         _canonicalUrl = SupportedSites.MirrorCandidates.FirstOrDefault(site => SiteMirrorRoute.SameOrigin(new Uri(site.Url), new Uri(binding.CanonicalOrigin)))?.Url ?? binding.CanonicalOrigin;
         _mirrorUrl = binding.MirrorOrigin;
+        _bookUrl = "";
         _trust = binding.TrustCredentials;
         _message = null;
     }
     private void Save()
     {
-        try { Mirrors.Save(_canonicalUrl, _mirrorUrl, _trust); _message = "Зеркало сохранено и выбрано. Уже начатые скачивания продолжают использовать прежний адрес."; }
+        try
+        {
+            Mirrors.Save(_canonicalUrl, _mirrorUrl, _trust, editingId: _editingId);
+            ResetForm();
+            _message = "Зеркало сохранено и выбрано. Уже начатые скачивания продолжают использовать прежний адрес.";
+        }
         catch (Exception error) { _message = error.Message; }
+    }
+    // Согласие относится к введённому адресу и не переносится на другой сайт или зеркало.
+    private void ResetTrust() { _trust = false; _message = null; }
+    private void ResetForm()
+    {
+        _editingId = null;
+        _canonicalUrl = _mirrorUrl = _bookUrl = "";
+        _trust = false;
+        _message = null;
     }
     private void Select(SiteMirrorBinding binding)
     {
@@ -91,7 +128,7 @@
     }
     private void Remove(string id)
     {
-        try { Mirrors.Remove(id); _message = "Зеркало удалено."; }
+        try { Mirrors.Remove(id); if (_editingId == id) ResetForm(); _message = "Зеркало удалено."; }
         catch (Exception error) { _message = error.Message; }
     }
     private async Task Check()

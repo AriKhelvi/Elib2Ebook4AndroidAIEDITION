@@ -1,0 +1,283 @@
+@implements IDisposable
+@inject CredentialStore Credentials
+@inject AccountAuthService AccountAuth
+@inject LitnetAuthService LitnetAuth
+@inject ToastService Toasts
+
+<section class="section account-settings" aria-label="Входы на сайты">
+    <h2 class="section-title">Входы на сайты</h2>
+    <div class="card">
+        <div class="expand-body">
+            <p class="card-note">Откройте сайт во встроенном браузере, войдите в аккаунт и нажмите «Перехватить токен». После проверки вход появится здесь.</p>
+            <button type="button" class="btn btn-tonal" disabled="@_browserBusy" @onclick="AddCredential"><Icon Name="plus" Size="18" />Добавить вход</button>
+        </div>
+        @if (_editHost != null)
+        {
+            <div class="expand-body credential-editor">
+                @if (_editHost == string.Empty)
+                {
+                    <label class="text-field select-field">
+                        <span class="text-field-label">Сайт</span>
+                        <select class="text-field-input" value="@_siteChoice" disabled="@_browserBusy" @onchange="ChooseSite">
+                            <option value="">Выберите сайт</option>
+                            @foreach (var site in BrowserSites) { <option value="@site.Host">@site.Name — @site.Host</option> }
+                            <option value="other">Другой сайт — логин и пароль</option>
+                        </select>
+                        <Icon Name="chevron" Class="select-field-icon" />
+                    </label>
+                    @if (_siteChoice == "other")
+                    {
+                        <label class="text-field">
+                            <span class="text-field-label">Адрес сайта</span>
+                            <input class="text-field-input" placeholder="author.today или ссылка на книгу" autocapitalize="off" spellcheck="false" inputmode="url" value="@_customSite" @oninput="ChangeCustomSite" />
+                        </label>
+                    }
+                }
+                else
+                {
+                    <h3 class="section-label">@SiteName(_editHost)</h3>
+                    <p class="card-note">@_editHost</p>
+                }
+                @if (EditingHost == "litnet.com" && _editAccountId != null)
+                {
+                    <label class="text-field">
+                        <span class="text-field-label">Название аккаунта</span>
+                        <input class="text-field-input" placeholder="Например, основной" @bind="_editName" />
+                    </label>
+                    <p class="card-note">Изменение названия не меняет выбранный аккаунт. Для нового входа используйте «Добавить вход».</p>
+                    <div class="row">
+                        <button type="button" class="btn btn-tonal" @onclick="SaveCredential">Сохранить</button>
+                        <button type="button" class="btn btn-text" @onclick="CloseEditor">Отмена</button>
+                        <button type="button" class="btn btn-text btn-danger push-end" @onclick="RemoveCredential">Удалить вход</button>
+                    </div>
+                }
+                else if (EditingHost == "litnet.com")
+                {
+                    <LitnetLoginPanel ShowTitle="false" />
+                    <button type="button" class="btn btn-text" @onclick="CloseEditor">Закрыть</button>
+                }
+                else if (!string.IsNullOrEmpty(EditingHost))
+                {
+                    <label class="text-field">
+                        <span class="text-field-label">Название аккаунта</span>
+                        <input class="text-field-input" placeholder="Например, основной" @bind="_editName" disabled="@_browserBusy" />
+                    </label>
+                    @if (BrowserSupported)
+                    {
+                        <button type="button" class="btn btn-tonal" disabled="@_browserBusy" @onclick="SignInThroughSite"><Icon Name="globe" Size="18" />@(_browserBusy ? "Открыт браузер…" : "Открыть сайт во встроенном браузере")</button>
+                        <p class="card-note">1. Войдите на сайте. 2. Нажмите «Перехватить токен» вверху браузера. Приложение проверит и сохранит сеанс; пароль из формы не считывается.</p>
+                        @if (_editSession == null)
+                        {
+                            <button type="button" class="btn btn-text" disabled="@_browserBusy" @onclick="() => _manualCredentials = !_manualCredentials">@(_manualCredentials ? "Скрыть ручной ввод" : "Ввести данные вручную")</button>
+                        }
+                    }
+                    @if (_editSession == null && (!BrowserSupported || _manualCredentials))
+                    {
+                        <label class="text-field">
+                            <span class="text-field-label">Логин</span>
+                            <input class="text-field-input" autocomplete="off" autocapitalize="off" spellcheck="false" @bind="_editLogin" disabled="@_browserBusy" />
+                        </label>
+                        <div class="text-field has-trailing">
+                            <label class="text-field-label" for="account-password">Пароль</label>
+                            <input id="account-password" type="@(_showPassword ? "text" : "password")" class="text-field-input" autocomplete="off" @bind="_editPassword" disabled="@_browserBusy" />
+                            <button type="button" class="icon-button text-field-trailing" aria-label="@(_showPassword ? "Скрыть пароль" : "Показать пароль")" @onclick="() => _showPassword = !_showPassword"><Icon Name="@(_showPassword ? "eye-off" : "eye")" /></button>
+                        </div>
+                    }
+                    @if (_editSession != null)
+                    {
+                        <p class="card-note">Сеанс сохранён. Можно изменить название или открыть сайт для повторного входа.</p>
+                    }
+                    <div class="row">
+                        @if (_editSession != null || !BrowserSupported || _manualCredentials)
+                        {
+                            <button type="button" class="btn btn-tonal" disabled="@_browserBusy" @onclick="SaveCredential">Сохранить</button>
+                        }
+                        <button type="button" class="btn btn-text" disabled="@_browserBusy" @onclick="CloseEditor">Отмена</button>
+                        @if (_editAccountId != null)
+                        {
+                            <button type="button" class="btn btn-text btn-danger push-end" disabled="@_browserBusy" @onclick="RemoveCredential">Удалить вход</button>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-text" @onclick="CloseEditor">Отмена</button>
+                }
+            </div>
+        }
+        @if (_hosts.Count > 0)
+        {
+            <div class="expand-body">
+                <label class="search-bar">
+                    <Icon Name="search" />
+                    <input type="search" placeholder="Найти сайт или аккаунт" aria-label="Поиск сохранённых входов" @bind="_search" @bind:event="oninput" />
+                </label>
+            </div>
+            @foreach (var host in FilteredHosts)
+            {
+                <div class="list-item two-line has-actions">
+                    <span class="list-item-leading"><Icon Name="globe" /></span>
+                    <span class="list-item-text"><span class="list-item-headline">@SiteName(host)</span><span class="list-item-supporting">@host</span></span>
+                    <button type="button" class="icon-button" disabled="@_browserBusy" @onclick="() => AddCredentialFor(host)" aria-label="Добавить аккаунт для @host"><Icon Name="plus" /></button>
+                </div>
+                @foreach (var account in _accounts.GetValueOrDefault(host) ?? [])
+                {
+                    <div class="list-item two-line has-actions">
+                        <span class="list-item-text"><span class="list-item-headline">@account.Name</span><span class="list-item-supporting">@(account.IsActive ? "Выбран для скачивания" : "Сохранённый аккаунт")</span></span>
+                        @if (!account.IsActive)
+                        {
+                            <button type="button" class="btn btn-text" disabled="@_browserBusy" @onclick="() => SelectAccount(host, account.Id)">Выбрать</button>
+                        }
+                        <button type="button" class="icon-button" disabled="@_browserBusy" @onclick="() => EditCredential(host, account.Id)" aria-label="Изменить аккаунт @account.Name"><Icon Name="edit" /></button>
+                    </div>
+                }
+            }
+            @if (!FilteredHosts.Any()) { <p class="card-note standalone">Сохранённые входы не найдены.</p> }
+        }
+        else if (_ready)
+        {
+            <p class="card-note standalone">Сохранённых входов пока нет. Добавьте аккаунт нужного сайта.</p>
+        }
+    </div>
+</section>
+
+@code {
+    private static readonly (string Host, string Name)[] BrowserSites =
+    [
+        ("litnet.com", "Литнет"), ("litres.ru", "Литрес"), ("books.yandex.ru", "Яндекс Книги"),
+        ("stroki.mts.ru", "МТС Строки"), ("boosty.to", "Boosty"), ("ranobelib.me", "RanobeLib"),
+        ("mangalib.me", "MangaLib"), ("mangalib.org", "MangaLib.org"),
+        ("hentailib.me", "HentaiLib"), ("v2.slashlib.me", "SlashLib")
+    ];
+    private readonly CancellationTokenSource _lifetime = new();
+    private IReadOnlyList<string> _hosts = [];
+    private readonly Dictionary<string, IReadOnlyList<SiteAccount>> _accounts = [];
+    private string _search = "", _siteChoice = "", _customSite = "";
+    private string _editHost, _editAccountId, _editName, _editLogin, _editPassword;
+    private SiteSession _editSession;
+    private bool _ready, _browserBusy, _manualCredentials, _showPassword, _disposed;
+    private string EditingHost => !string.IsNullOrEmpty(_editHost) ? _editHost
+        : _siteChoice == "other" ? CredentialStore.NormalizeHost((_customSite ?? "").Contains("://", StringComparison.Ordinal) ? _customSite : "https://" + _customSite)
+        : _siteChoice;
+    private bool BrowserSupported => AccountAuthService.Supports(EditingHost);
+    private static string SiteName(string host) => BrowserSites.FirstOrDefault(site => site.Host == host).Name ?? host;
+    private IEnumerable<string> FilteredHosts => _hosts.Where(host => string.IsNullOrWhiteSpace(_search)
+        || host.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+        || SiteName(host).Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+        || (_accounts.GetValueOrDefault(host) ?? []).Any(account => account.Name?.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) == true));
+
+    protected override async Task OnInitializedAsync()
+    {
+        Credentials.Changed += OnCredentialsChanged;
+        try { await LitnetAuth.InitializeAsync(_lifetime.Token); }
+        catch (OperationCanceledException) { }
+        catch { Toasts.Show("Не удалось прочитать сохранённый вход Litnet", ToastKind.Error); }
+        await LoadCredentials();
+        _ready = true;
+    }
+
+    private async Task LoadCredentials()
+    {
+        _hosts = Credentials.Hosts.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        foreach (var host in _hosts) _accounts[host] = await Credentials.GetAccountsAsync(host);
+    }
+    private void OnCredentialsChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(async () => { if (_disposed) return; await LoadCredentials(); if (!_disposed) StateHasChanged(); });
+    }
+    private void AddCredential()
+    {
+        CloseEditor();
+        _editHost = string.Empty;
+        _siteChoice = _customSite = string.Empty;
+    }
+    private void AddCredentialFor(string host) { AddCredential(); _editHost = host; }
+    private void ChooseSite(ChangeEventArgs args)
+    {
+        _siteChoice = args.Value?.ToString() ?? "";
+        _editLogin = _editPassword = _editName = null;
+        _manualCredentials = _showPassword = false;
+    }
+    private void ChangeCustomSite(ChangeEventArgs args)
+    {
+        var previousHost = EditingHost;
+        _customSite = args.Value?.ToString() ?? "";
+        if (string.Equals(previousHost, EditingHost, StringComparison.OrdinalIgnoreCase)) return;
+        _editLogin = _editPassword = _editName = null;
+        _showPassword = false;
+    }
+    private void CloseEditor()
+    {
+        _editHost = _editAccountId = _editLogin = _editPassword = _editName = null;
+        _editSession = null;
+        _manualCredentials = _showPassword = false;
+    }
+    private async Task SignInThroughSite()
+    {
+        if (_browserBusy) return;
+        _browserBusy = true;
+        try
+        {
+            await AccountAuth.SignInAsync(EditingHost, _editName, _lifetime.Token,
+                accountId: _editSession?.Subject == null ? null : _editAccountId);
+            CloseEditor();
+            await LoadCredentials();
+            Toasts.Show("Вход проверен и сохранён", ToastKind.Success, 3);
+        }
+        catch (OperationCanceledException) { Toasts.Show("Вход отменён", ToastKind.Info, 3); }
+        catch (Exception error) { Toasts.Show(error is InvalidOperationException ? error.Message : "Не удалось завершить вход через сайт", ToastKind.Error, 10); }
+        finally { _browserBusy = false; }
+    }
+    private async Task SelectAccount(string host, string id)
+    {
+        try
+        {
+            if (host == "litnet.com") await LitnetAuth.SelectAccountAsync(id);
+            else await Credentials.SetActiveAsync(host, id);
+            await LoadCredentials();
+        }
+        catch { Toasts.Show("Не удалось выбрать сохранённый аккаунт. Повторите попытку.", ToastKind.Error); }
+    }
+    private async Task EditCredential(string host, string id)
+    {
+        var account = await Credentials.GetAccountAsync(host, id);
+        if (account == null) return;
+        AddCredentialFor(host);
+        _editAccountId = id;
+        _editName = account.Name;
+        _editSession = account.Credential.Session;
+        _editLogin = account.Credential.Login;
+        _editPassword = account.Credential.Password;
+        _manualCredentials = _editSession == null;
+    }
+    private async Task SaveCredential()
+    {
+        var host = EditingHost;
+        if (string.IsNullOrEmpty(host)) { Toasts.Show("Выберите сайт", ToastKind.Error); return; }
+        if (host != "litnet.com" && _editSession == null && (string.IsNullOrWhiteSpace(_editLogin) || string.IsNullOrEmpty(_editPassword)))
+        { Toasts.Show("Нужны и логин, и пароль", ToastKind.Error); return; }
+        var saved = (_editSession != null || host == "litnet.com") && _editAccountId != null
+            ? await Credentials.RenameAccountAsync(host, _editAccountId, _editName)
+            : await Credentials.SaveAccountAsync(host, new(_editLogin?.Trim(), _editPassword), _editName, _editAccountId) != null;
+        if (!saved) return;
+        CloseEditor();
+        await LoadCredentials();
+        Toasts.Show($"Вход для {host} сохранён", ToastKind.Success, 3);
+    }
+    private async Task RemoveCredential()
+    {
+        var host = EditingHost;
+        try
+        {
+            if (host == "litnet.com" && _editAccountId == LitnetAuth.SelectedAccountId)
+                await LitnetAuth.SignOutAsync(_lifetime.Token);
+            else if (!await Credentials.RemoveAccountAsync(host, _editAccountId)) return;
+        }
+        catch { Toasts.Show("Не удалось удалить вход. Повторите попытку.", ToastKind.Error); return; }
+        CloseEditor();
+        await LoadCredentials();
+        Toasts.Show("Вход удалён", ToastKind.Info, 3);
+    }
+    public void Dispose() { _disposed = true; Credentials.Changed -= OnCredentialsChanged; _lifetime.Cancel(); _lifetime.Dispose(); }
+}

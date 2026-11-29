@@ -3,17 +3,18 @@
 @inject ToastService Toasts
 
 <div class="litnet-login-panel">
-    <h3 class="section-label">Litnet</h3>
-    <p class="supporting-text" role="status">@(!_ready ? "Проверяю сохранённый вход…" : LitnetAuth.HasSession ? "Вход выполнен. Доступные аккаунту книги можно скачивать." : "Для купленных книг войдите в свой аккаунт Litnet.")</p>
-    <p class="card-note">Вход откроется на сайте id.litnet.com. Пароль в приложении не сохраняется.</p>
+    @if (ShowTitle) { <h3 class="section-label">Litnet</h3> }
+    <p class="supporting-text" role="status">@(!_ready ? "Проверяю сохранённый вход…" : LitnetAuth.HasSession ? "Сохранённый вход выбран для скачивания." : "Для купленных книг войдите в свой аккаунт Litnet.")</p>
+    <p class="card-note">Войдите на id.litnet.com во встроенном браузере, затем нажмите «Перехватить токен». Пароль из формы не считывается.</p>
     @if (_accounts.Count > 0)
     {
-        <label class="text-field">
+        <label class="text-field select-field">
             <span class="text-field-label">Аккаунт Litnet</span>
             <select class="text-field-input" value="@LitnetAuth.SelectedAccountId" disabled="@_working" @onchange="SelectAccount">
                 <option value="">Аккаунт не выбран</option>
                 @foreach (var account in _accounts) { <option value="@account.Id">@account.Name</option> }
             </select>
+            <Icon Name="chevron" Class="select-field-icon" />
         </label>
     }
     @if (_error != null)
@@ -27,7 +28,7 @@
     }
     <div class="row">
         <button type="button" class="btn btn-tonal" disabled="@(_working || LitnetAuth.IsBusy)" @onclick="SignIn">
-            <Icon Name="person" Size="18" />@(LitnetAuth.IsBusy ? "Выполняется вход…" : LitnetAuth.HasSession ? "Добавить аккаунт" : "Войти в Litnet")
+            <Icon Name="globe" Size="18" />@(LitnetAuth.IsBusy ? "Открыт браузер…" : "Открыть сайт во встроенном браузере")
         </button>
         @if (LitnetAuth.HasSession || LitnetAuth.SelectedAccountId != null || LitnetAuth.NeedsSignOutRetry)
         {
@@ -37,6 +38,7 @@
 </div>
 
 @code {
+    [Parameter] public bool ShowTitle { get; set; } = true;
     private bool _ready;
     private bool _working;
     private string _error;

@@ -252,7 +252,7 @@ public sealed class DownloadManager(
             catch (Exception error)
             {
                 toasts.Show(LogText.Clean(error is LitnetAuthStorageException ? error.Message :
-                    "Не удалось выбрать сохранённый аккаунт. Проверьте вход в настройках."), ToastKind.Error, 8);
+                    "Не удалось выбрать сохранённый аккаунт. Проверьте вход во вкладке «Сайты»."), ToastKind.Error, 8);
                 return false;
             }
             var job = new Job(request) { Debug = settings.DebugLog };
@@ -849,7 +849,7 @@ public sealed class DownloadManager(
                 ? await credentials.GetActiveAccountAsync(host)
                 : await credentials.GetAccountAsync(host, requestedId);
             if (requestedId != null && account == null)
-                throw new InvalidOperationException("Сохранённый аккаунт удалён. Выберите аккаунт в настройках и запустите скачивание заново.");
+                throw new InvalidOperationException("Сохранённый аккаунт удалён. Выберите аккаунт во вкладке «Сайты» и запустите скачивание заново.");
             if (account != null) accounts[host] = account;
         }
         ILitnetSessionProvider captured = null;

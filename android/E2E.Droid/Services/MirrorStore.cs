@@ -29,7 +29,7 @@ public sealed class MirrorStore
         }
     }
 
-    public void Save(string canonicalUrl, string mirrorUrl, bool trustCredentials, bool active = true)
+    public void Save(string canonicalUrl, string mirrorUrl, bool trustCredentials, bool active = true, string editingId = null)
     {
         var canonical = SiteMirrorRoute.Origin(new Uri(canonicalUrl));
         var mirror = ParseMirrorOrigin(mirrorUrl);
@@ -40,12 +40,17 @@ public sealed class MirrorStore
         if (builtIn && _registry.Canonicalize(mirror) == mirror)
             throw new ArgumentException("Этот адрес уже относится к встроенному загрузчику. Используйте его напрямую.");
         var values = Bindings.ToList();
+        var editing = editingId == null ? null : values.FirstOrDefault(x => x.Id == editingId)
+            ?? throw new ArgumentException("Редактируемое зеркало больше не существует. Выберите его заново.");
         var existing = values.FirstOrDefault(x => SiteMirrorRoute.SameOrigin(mirror, new Uri(x.MirrorOrigin)));
-        if (existing != null && !SiteMirrorRoute.SameOrigin(canonical, new Uri(existing.CanonicalOrigin)))
+        if (editing != null && existing != null && editing.Id != existing.Id)
+            throw new ArgumentException("Этот адрес уже сохранён как другое зеркало. Измените его отдельно или укажите другой адрес.");
+        if (editing == null && existing != null && !SiteMirrorRoute.SameOrigin(canonical, new Uri(existing.CanonicalOrigin)))
             throw new ArgumentException("Это зеркало уже привязано к другому сайту.");
-        values.RemoveAll(x => x.Id == existing?.Id);
+        var id = editing?.Id ?? existing?.Id ?? Guid.NewGuid().ToString("N");
+        values.RemoveAll(x => x.Id == id);
         if (active) values = values.Select(x => x.CanonicalOrigin == canonical.AbsoluteUri ? x with { Active = false } : x).ToList();
-        values.Add(new SiteMirrorBinding(existing?.Id ?? Guid.NewGuid().ToString("N"), canonical.AbsoluteUri, mirror.AbsoluteUri, active, trustCredentials));
+        values.Add(new SiteMirrorBinding(id, canonical.AbsoluteUri, mirror.AbsoluteUri, active, trustCredentials));
         Persist(values);
     }
 

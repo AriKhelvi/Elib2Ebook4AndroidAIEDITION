@@ -62,6 +62,113 @@ public sealed class MirrorStoreTests
         Assert.Equal("{broken}", preferences.Get("UserSiteMirrorsV1", ""));
     }
 
+    [Fact]
+    public void EditingReplacesOldOriginWithSameIdentityAndOneNotification()
+    {
+        using var fixture = RateLimitFixture.Use();
+        var preferences = new RateLimitFixture.Preferences();
+        var registry = new SiteMirrorRegistry();
+        var store = new MirrorStore(preferences, registry);
+        store.Save(RateLimitFixture.Site, "https://old-custom.example", true);
+        var old = Assert.Single(store.Bindings);
+        var changed = 0;
+        store.Changed += () => changed++;
+
+        store.Save(RateLimitFixture.Site, "https://new-custom.example", false, editingId: old.Id);
+
+        var updated = Assert.Single(store.Bindings);
+        Assert.Equal(old.Id, updated.Id);
+        Assert.Equal("https://new-custom.example/", updated.MirrorOrigin);
+        Assert.True(updated.Active);
+        Assert.False(updated.TrustCredentials);
+        Assert.Equal(new Uri("https://old-custom.example/book/1"), registry.Canonicalize(new Uri("https://old-custom.example/book/1")));
+        Assert.Equal("new-custom.example", registry.Resolve(new Uri(RateLimitFixture.Site)).MirrorOrigin.Host);
+        Assert.Equal(1, changed);
+        Assert.Equal(updated, Assert.Single(new MirrorStore(preferences, new SiteMirrorRegistry()).Bindings));
+    }
+
+    [Fact]
+    public void EditingCanMoveToDifferentSiteWithoutLeavingOldRecord()
+    {
+        using var fixture = RateLimitFixture.Use();
+        var store = new MirrorStore(new RateLimitFixture.Preferences(), new SiteMirrorRegistry());
+        store.Save(RateLimitFixture.Site, "https://first-custom.example", false);
+        var first = Assert.Single(store.Bindings);
+        store.Save(RateLimitFixture.Other, "https://other-custom.example", false);
+        var other = store.Bindings.Single(x => x.Id != first.Id);
+
+        store.Save(RateLimitFixture.Other, first.MirrorOrigin, true, editingId: first.Id);
+
+        Assert.Equal(2, store.Bindings.Count);
+        var updated = store.Bindings.Single(x => x.Id == first.Id);
+        Assert.Equal(new Uri(RateLimitFixture.Other), new Uri(updated.CanonicalOrigin));
+        Assert.Equal(first.MirrorOrigin, updated.MirrorOrigin);
+        Assert.True(updated.TrustCredentials);
+        Assert.True(updated.Active);
+        Assert.False(store.Bindings.Single(x => x.Id == other.Id).Active);
+        Assert.DoesNotContain(store.Bindings, x => x.CanonicalOrigin == first.CanonicalOrigin);
+    }
+
+    [Theory]
+    [InlineData("missing-id")]
+    [InlineData("")]
+    public void UnknownEditingIdentityCannotCreateOrActivateMirror(string editingId)
+    {
+        using var fixture = RateLimitFixture.Use();
+        var preferences = new RateLimitFixture.Preferences();
+        var store = new MirrorStore(preferences, new SiteMirrorRegistry());
+        store.Save(RateLimitFixture.Site, "https://old-custom.example", false);
+        var before = store.Bindings.ToArray();
+        var persisted = preferences.Get("UserSiteMirrorsV1", "");
+        var changed = 0;
+        store.Changed += () => changed++;
+
+        Assert.Throws<ArgumentException>(() => store.Save(RateLimitFixture.Site, "https://new-custom.example", true, editingId: editingId));
+
+        Assert.Equal(before, store.Bindings);
+        Assert.Equal(persisted, preferences.Get("UserSiteMirrorsV1", ""));
+        Assert.Equal(0, changed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EditingCannotOverwriteAnotherMirrorsOriginEvenOnSameSite(bool otherSite)
+    {
+        using var fixture = RateLimitFixture.Use();
+        var preferences = new RateLimitFixture.Preferences();
+        var store = new MirrorStore(preferences, new SiteMirrorRegistry());
+        store.Save(RateLimitFixture.Site, "https://first-custom.example", false);
+        var first = Assert.Single(store.Bindings);
+        store.Save(otherSite ? RateLimitFixture.Other : RateLimitFixture.Site, "https://second-custom.example", false);
+        var before = store.Bindings.ToArray();
+        var persisted = preferences.Get("UserSiteMirrorsV1", "");
+        var changed = 0;
+        store.Changed += () => changed++;
+
+        Assert.Throws<ArgumentException>(() => store.Save(RateLimitFixture.Site, "https://second-custom.example", true, editingId: first.Id));
+
+        Assert.Equal(before, store.Bindings);
+        Assert.Equal(persisted, preferences.Get("UserSiteMirrorsV1", ""));
+        Assert.Equal(0, changed);
+    }
+
+    [Fact]
+    public void SaveWithoutEditingIdentityStillUpdatesSameOriginAndCanLeaveItInactive()
+    {
+        using var fixture = RateLimitFixture.Use();
+        var store = new MirrorStore(new RateLimitFixture.Preferences(), new SiteMirrorRegistry());
+        store.Save(RateLimitFixture.Site, "https://first-custom.example", false);
+        var id = Assert.Single(store.Bindings).Id;
+
+        store.Save(RateLimitFixture.Site, "https://first-custom.example", true, active: false);
+
+        var updated = Assert.Single(store.Bindings);
+        Assert.Equal(id, updated.Id);
+        Assert.True(updated.TrustCredentials);
+        Assert.False(updated.Active);
+    }
+
     [Theory]
     [InlineData("http://new.example")]
     [InlineData("https://user:secret@new.example")]

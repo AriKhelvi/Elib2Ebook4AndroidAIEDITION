@@ -9,8 +9,6 @@
 @inject DownloadManager Downloads
 @inject IBookStorage Storage
 @inject ILogStorage LogStorage
-@inject CredentialStore Credentials
-@inject AccountAuthService AccountAuth
 @inject IPlatformServices Platform
 @inject ToastService Toasts
 @inject IJSRuntime Js
@@ -313,55 +311,6 @@
         </div>
     </section>
 
-    <section class="section">
-        <h2 class="section-title">Входы на сайты</h2>
-        <div class="card expand-body"><LitnetLoginPanel /></div>
-        <div class="card list">
-            @if (_hosts.Count == 0 && _editHost == null)
-            {
-                <p class="card-note standalone">Для остальных сайтов входов пока нет. Они сохраняются при скачивании, если в «Вход на сайт» отмечено «Запомнить», — или добавьте их здесь.</p>
-            }
-
-            @foreach (var host in _hosts)
-            {
-                @if (_editHost == host)
-                {
-                    @CredentialEditor
-                }
-                else
-                {
-                    <div class="list-item two-line has-actions">
-                        <span class="list-item-leading"><Icon Name="person" /></span>
-                        <span class="list-item-text">
-                            <span class="list-item-headline">@host</span>
-                            <span class="list-item-supporting">@(_logins.GetValueOrDefault(host) ?? "…")</span>
-                        </span>
-                        <button type="button" class="icon-button" @onclick="() => AddCredentialFor(host)" aria-label="Добавить аккаунт для @host"><Icon Name="plus" /></button>
-                    </div>
-                    @foreach (var account in _accounts.GetValueOrDefault(host) ?? [])
-                    {
-                        <div class="list-item two-line has-actions">
-                            <span class="list-item-text"><span class="list-item-headline">@account.Name</span><span class="list-item-supporting">@(account.IsActive ? "Выбран для скачивания" : "Сохранённый аккаунт")</span></span>
-                            <button type="button" class="btn btn-text" disabled="@account.IsActive" @onclick="() => SelectAccount(host, account.Id)">Выбрать</button>
-                            <button type="button" class="icon-button" @onclick="() => EditCredential(host, account.Id)" aria-label="Изменить аккаунт @account.Name"><Icon Name="edit" /></button>
-                        </div>
-                    }
-                }
-            }
-
-            @if (_editHost == string.Empty)
-            {
-                @CredentialEditor
-            }
-            else if (_editHost == null)
-            {
-                <div class="card-actions">
-                    <button type="button" class="btn btn-text" @onclick="AddCredential"><Icon Name="plus" Size="18" />Добавить вход</button>
-                </div>
-            }
-        </div>
-    </section>
-
     @* Отладка: свёрнута, пока не нужна. Диагностика идёт в фоне и сохраняет журнал файлом — его присылают разработчикам *@
     <section class="section">
         <div class="card list">
@@ -583,21 +532,9 @@
     private string _proxyType = "http";
     private string _proxyAddress;
     private bool _dynamicColor = true;
-    private IReadOnlyList<string> _hosts = [];
-    private readonly Dictionary<string, string> _logins = [];
-    private readonly Dictionary<string, IReadOnlyList<SiteAccount>> _accounts = [];
-    private string _editAccountId;
-    private string _editName;
-    private SiteSession _editSession;
     private string _coreVersion;
     private string _commit;
 
-    // Редактор входа: null — закрыт, "" — новый вход, иначе — сайт, который правим
-    private string _editHost;
-    private string _editSite;
-    private string _editLogin;
-    private string _editPassword;
-    private bool _showPassword;
     private bool _showSiteResults;
 
     protected override async Task OnInitializedAsync()
@@ -620,7 +557,6 @@
         _coreVersion = metadata.FirstOrDefault(m => m.Key == "Elib2EbookVersion")?.Value;
         _commit = metadata.FirstOrDefault(m => m.Key == "BuildCommit")?.Value;
 
-        await LoadCredentials();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -629,16 +565,6 @@
         {
             _dynamicColor = await Js.InvokeAsync<bool>("e2e.getDynamicEnabled");
             StateHasChanged();
-        }
-    }
-
-    private async Task LoadCredentials()
-    {
-        _hosts = Credentials.Hosts.Where(host => host != "litnet.com").ToArray();
-        foreach (var host in _hosts)
-        {
-            _accounts[host] = await Credentials.GetAccountsAsync(host);
-            _logins[host] = _accounts[host].FirstOrDefault(account => account.IsActive)?.Name ?? "Аккаунт не выбран";
         }
     }
 
@@ -783,183 +709,6 @@
         }
 
         Settings.AdditionalTypes = types;
-    }
-
-    // --- Входы на сайты ---------------------------------------------------------------------------
-
-    private RenderFragment CredentialEditor => @<div class="expand-body credential-editor">
-        @if (_editHost == string.Empty)
-        {
-            <div class="text-field">
-                <label class="text-field-label" for="cred-site">Сайт</label>
-                <input id="cred-site" class="text-field-input" placeholder="author.today или ссылка на книгу" autocapitalize="off" spellcheck="false" inputmode="url" @bind="_editSite" @bind:event="oninput" />
-            </div>
-        }
-        else
-        {
-            <h3 class="section-label">@_editHost</h3>
-        }
-        @if (EditingLitnet)
-        {
-            <LitnetLoginPanel />
-            <button type="button" class="btn btn-text" @onclick="CloseEditor">Закрыть</button>
-        }
-        else
-        {
-        <div class="text-field">
-            <label class="text-field-label" for="cred-name">Название аккаунта</label>
-            <input id="cred-name" class="text-field-input" placeholder="Например, основной" @bind="_editName" />
-        </div>
-        @if (AccountAuthService.Supports(EditingHost))
-        {
-            <button type="button" class="btn btn-tonal" disabled="@_browserBusy" @onclick="SignInThroughSite">@(_browserBusy ? "Выполняется вход…" : _editSession?.Subject != null ? "Войти заново через сайт" : "Добавить аккаунт через сайт")</button>
-            <p class="card-note">Подтверждения и вход через социальную сеть выполняются на сайте. Пароль в приложении не сохраняется.</p>
-        }
-        @if (_editSession == null)
-        {
-        <div class="text-field">
-            <label class="text-field-label" for="cred-login">Логин</label>
-            <input id="cred-login" class="text-field-input" autocomplete="off" autocapitalize="off" spellcheck="false" @bind="_editLogin" />
-            <p class="text-field-supporting">Другой логин будет сохранён отдельным аккаунтом. Прежний останется доступен.</p>
-        </div>
-        <div class="text-field has-trailing">
-            <label class="text-field-label" for="cred-password">Пароль</label>
-            <input id="cred-password" type="@(_showPassword ? "text" : "password")" class="text-field-input" autocomplete="off" @bind="_editPassword" />
-            <button type="button" class="icon-button text-field-trailing" aria-label="@(_showPassword ? "Скрыть пароль" : "Показать пароль")"
-                    @onclick="() => _showPassword = !_showPassword">
-                <Icon Name="@(_showPassword ? "eye-off" : "eye")" />
-            </button>
-        </div>
-        }
-        else
-        {
-            <p class="card-note">Сеанс входа через сайт сохранён. Для повторного входа используйте кнопку сайта.</p>
-        }
-        <div class="row">
-            <button type="button" class="btn btn-tonal" @onclick="SaveCredential">Сохранить</button>
-            <button type="button" class="btn btn-text" @onclick="CloseEditor">Отмена</button>
-            @if (_editAccountId != null)
-            {
-                <button type="button" class="btn btn-text btn-danger push-end" @onclick="RemoveCredential">Удалить</button>
-            }
-        </div>
-        }
-    </div>;
-
-    private bool EditingLitnet => _editHost == "litnet.com"
-        || (string.IsNullOrEmpty(_editHost) && CredentialStore.NormalizeHost(
-            (_editSite ?? "").Contains("://", StringComparison.Ordinal) ? _editSite : "https://" + _editSite) == "litnet.com");
-
-    private bool _browserBusy;
-    private string EditingHost => string.IsNullOrEmpty(_editHost)
-        ? CredentialStore.NormalizeHost((_editSite ?? "").Contains("://", StringComparison.Ordinal) ? _editSite : "https://" + _editSite)
-        : _editHost;
-
-    private async Task SignInThroughSite()
-    {
-        _browserBusy = true;
-        try
-        {
-            await AccountAuth.SignInAsync(EditingHost, _editName, accountId: _editSession?.Subject == null ? null : _editAccountId);
-            CloseEditor();
-            await LoadCredentials();
-            Toasts.Show("Вход через сайт сохранён", ToastKind.Success, 3);
-        }
-        catch (OperationCanceledException) { Toasts.Show("Вход отменён", ToastKind.Info, 3); }
-        catch (Exception error) { Toasts.Show(error is InvalidOperationException ? error.Message : "Не удалось завершить вход через сайт", ToastKind.Error, 10); }
-        finally { _browserBusy = false; }
-    }
-
-    private void AddCredential()
-    {
-        _editHost = string.Empty;
-        _editSite = _editLogin = _editPassword = string.Empty;
-        _editAccountId = null;
-        _editName = null;
-        _editSession = null;
-        _showPassword = false;
-    }
-
-    private void AddCredentialFor(string host)
-    {
-        AddCredential();
-        _editHost = host;
-    }
-
-    private async Task SelectAccount(string host, string accountId)
-    {
-        if (await Credentials.SetActiveAsync(host, accountId)) await LoadCredentials();
-    }
-
-    private async Task EditCredential(string host, string accountId)
-    {
-        var account = (await Credentials.GetAccountsAsync(host)).SingleOrDefault(item => item.Id == accountId);
-        var credential = account?.Credential;
-        _editHost = host;
-        _editAccountId = accountId;
-        _editName = account?.Name;
-        _editSession = credential?.Session;
-        _editLogin = credential?.Login ?? string.Empty;
-        _editPassword = credential?.Password ?? string.Empty;
-        _showPassword = false;
-    }
-
-    private void CloseEditor()
-    {
-        _editHost = null;
-        _editPassword = null;
-        _editSession = null;
-        _editLogin = null;
-        _editAccountId = null;
-    }
-
-    private async Task SaveCredential()
-    {
-        var host = _editHost;
-        if (string.IsNullOrEmpty(host))
-        {
-            // «author.today», «https://author.today/work/1» — приводим к сайту так же, как при скачивании
-            var site = _editSite?.Trim() ?? string.Empty;
-            host = CredentialStore.NormalizeHost(site.Contains("://", StringComparison.Ordinal) ? site : "https://" + site);
-            if (string.IsNullOrEmpty(host))
-            {
-                Toasts.Show("Укажите сайт — например, author.today", ToastKind.Error);
-                return;
-            }
-        }
-
-        if (host == "litnet.com")
-        {
-            Toasts.Show("Для Litnet используйте кнопку «Войти в Litnet»", ToastKind.Info);
-            return;
-        }
-        if (_editSession == null && (string.IsNullOrWhiteSpace(_editLogin) || string.IsNullOrEmpty(_editPassword)))
-        {
-            Toasts.Show("Нужны и логин, и пароль", ToastKind.Error);
-            return;
-        }
-
-        var saved = _editSession != null && _editAccountId != null
-            ? await Credentials.RenameAccountAsync(host, _editAccountId, _editName)
-            : await Credentials.SaveAccountAsync(host, new SiteCredential(_editLogin?.Trim(), _editPassword),
-                _editName, _editAccountId) != null;
-        if (!saved)
-        {
-            return; // Редактор остаётся открытым, введённые данные доступны для повторной попытки.
-        }
-        CloseEditor();
-        await LoadCredentials();
-        Toasts.Show($"Вход для {host} сохранён", ToastKind.Success, 3);
-    }
-
-    private async Task RemoveCredential()
-    {
-        var host = _editHost;
-        if (!await Credentials.RemoveAccountAsync(host, _editAccountId)) return;
-        _logins.Remove(host);
-        CloseEditor();
-        await LoadCredentials();
-        Toasts.Show($"Вход для {host} удалён", ToastKind.Info, 3);
     }
 
     private void OnDiagnosticsChanged() => InvokeAsync(StateHasChanged);

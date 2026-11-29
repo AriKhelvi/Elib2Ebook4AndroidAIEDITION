@@ -24,6 +24,7 @@
     <Compile Include="../E2E.Droid/Services/LitnetAuthService.cs" Link="Shared/LitnetAuthService.cs" />
     <Compile Include="../E2E.Droid/Services/LitnetAccountSessionProvider.cs" Link="Shared/LitnetAccountSessionProvider.cs" />
     <Compile Include="../E2E.Droid/Services/AccountAuthService.cs" Link="Shared/AccountAuthService.cs" />
+    <Compile Include="../E2E.Droid/Services/BrowserAuthorizationConfirmation.cs" Link="Shared/BrowserAuthorizationConfirmation.cs" />
     <Compile Include="../E2E.Droid/Services/ToastService.cs" Link="Shared/ToastService.cs" />
     <!-- Проверяем настоящий DownloadManager и его зависимости без Android и сетевых запросов. -->
     <Compile Include="../E2E.Droid/Services/DownloadManager.cs" Link="Shared/DownloadManager.cs" />
