@@ -1,0 +1,99 @@
+using System.Net.Http.Json;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Elib2Ebook.ExternalServices.LibSocial;
+
+public sealed record LibSocialAuthorizationRequest(Uri AuthorizationUri, Uri CallbackUri, string State,
+    string CodeVerifier, DateTimeOffset CreatedAtUtc)
+{
+    public override string ToString() => "LibSocialAuthorizationRequest { данные входа скрыты }";
+}
+
+/// <summary>Тот же PKCE-контракт, что у загрузчика; формы и подтверждения пользователь проходит на сайте.</summary>
+public static class LibSocialOAuth
+{
+    private static readonly HashSet<string> Hosts = new(StringComparer.OrdinalIgnoreCase)
+        { "ranobelib.me", "mangalib.me", "mangalib.org", "hentailib.me", "v2.slashlib.me" };
+    public const string TokenEndpoint = "https://api.cdnlibs.org/api/auth/oauth/token";
+    public static bool Supports(string host) => Hosts.Contains(host);
+
+    public static LibSocialAuthorizationRequest CreateAuthorization(string host)
+    {
+        if (!Supports(host)) throw new ArgumentException("Сайт не поддерживает этот способ входа.");
+        var callback = new Uri($"https://{host}/ru/front/auth/oauth/callback");
+        var verifier = Base64Url(RandomNumberGenerator.GetBytes(64));
+        var state = Base64Url(RandomNumberGenerator.GetBytes(32));
+        var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        var address = new Uri("https://auth.lib.social/auth/oauth/authorize?scope=&client_id=1&response_type=code&redirect_uri="
+            + Uri.EscapeDataString(callback.AbsoluteUri) + "&state=" + state + "&code_challenge=" + challenge
+            + "&code_challenge_method=S256&prompt=consent");
+        return new(address, callback, state, verifier, DateTimeOffset.UtcNow);
+    }
+
+    public static string ValidateCallback(LibSocialAuthorizationRequest request, Uri callback)
+    {
+        if (callback == null || !callback.IsAbsoluteUri || callback.Scheme != "https" || callback.UserInfo.Length != 0
+            || callback.Fragment.Length != 0 || callback.IdnHost != request.CallbackUri.IdnHost
+            || callback.Port != request.CallbackUri.Port || callback.AbsolutePath != request.CallbackUri.AbsolutePath
+            || DateTimeOffset.UtcNow - request.CreatedAtUtc > TimeSpan.FromMinutes(15))
+            throw new InvalidOperationException("Сайт вернул неподходящий адрес завершения входа.");
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var part in callback.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pair = part.Split('=', 2);
+            var key = Uri.UnescapeDataString(pair[0].Replace('+', ' '));
+            if (!values.TryAdd(key, pair.Length == 1 ? "" : Uri.UnescapeDataString(pair[1].Replace('+', ' '))))
+                throw new InvalidOperationException("Сайт вернул неоднозначный ответ входа.");
+        }
+        if (!values.TryGetValue("state", out var state) || !CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(state), Encoding.UTF8.GetBytes(request.State)) || values.ContainsKey("error")
+            || !values.TryGetValue("code", out var code) || string.IsNullOrWhiteSpace(code) || code.Any(char.IsControl))
+            throw new InvalidOperationException("Сайт не подтвердил текущую попытку входа.");
+        return code;
+    }
+
+    public static async Task<string> ExchangeAsync(HttpClient client, LibSocialAuthorizationRequest request, Uri callback, CancellationToken ct)
+    {
+        var code = ValidateCallback(request, callback);
+        using var message = new HttpRequestMessage(HttpMethod.Post, TokenEndpoint) { Content = JsonContent.Create(new
+        {
+            grant_type = "authorization_code", client_id = 1, redirect_uri = request.CallbackUri.AbsoluteUri,
+            code_verifier = request.CodeVerifier, code
+        }) };
+        using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"Сайт не подтвердил вход (HTTP {(int)response.StatusCode}).", null, response.StatusCode);
+        await response.Content.LoadIntoBufferAsync(256 * 1024, ct);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        if (!json.RootElement.TryGetProperty("access_token", out var value) || value.ValueKind != JsonValueKind.String
+            || string.IsNullOrWhiteSpace(value.GetString()) || value.GetString().Any(char.IsControl))
+            throw new InvalidOperationException("Сайт не вернул подтверждённый сеанс входа.");
+        return value.GetString();
+    }
+
+    private static string Base64Url(byte[] value) => Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    /// <summary>Контракт /auth/me подтверждён официальным common-DzPzQWaG.js: профиль, а не публичная карточка.</summary>
+    public static async Task<string> ValidateProfileAsync(HttpClient client, string host, string token, CancellationToken ct)
+    {
+        if (!Supports(host) || string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl))
+            throw new InvalidOperationException("Не найден сеанс LibSocial для этого сайта.");
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.cdnlibs.org/api/auth/me");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Add("Site-Id", host switch { "ranobelib.me" => "3", "hentailib.me" => "4", "v2.slashlib.me" => "2", _ => "1" });
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"LibSocial не подтвердил профиль (HTTP {(int)response.StatusCode}). Завершите вход на сайте и повторите попытку.");
+        await response.Content.LoadIntoBufferAsync(1024 * 1024, ct);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        var profile = json.RootElement;
+        if (profile.ValueKind == JsonValueKind.Object && profile.TryGetProperty("data", out var data)) profile = data;
+        if (profile.ValueKind != JsonValueKind.Object || !profile.TryGetProperty("id", out var id)
+            || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) || number <= 0)
+            throw new InvalidOperationException("LibSocial не подтвердил личный профиль. Войдите на сайте заново.");
+        return number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+}

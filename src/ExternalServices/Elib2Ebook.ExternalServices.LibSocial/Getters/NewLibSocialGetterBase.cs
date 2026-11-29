@@ -128,6 +128,14 @@ public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBa
 
     public override async Task Authorize()
     {
+        if (Config.Options.SiteSession is { } browserSession)
+        {
+            if (!browserSession.Matches("libsocial", SystemUrl))
+                throw new InvalidOperationException("Сохранённый сеанс предназначен для другого сайта. Выберите аккаунт заново.");
+            await LibSocialOAuth.ValidateProfileAsync(Config.Client, SystemUrl.IdnHost, browserSession.AccessToken, Config.CancellationToken);
+            Config.Client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", browserSession.AccessToken);
+            return;
+        }
         if (!Config.HasCredentials)
         {
             return;
