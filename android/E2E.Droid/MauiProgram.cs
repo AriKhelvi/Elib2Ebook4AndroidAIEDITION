@@ -40,12 +40,14 @@ public static class MauiProgram
         builder.Services.AddSingleton<IAccountAuthorizationBrowser>(services => services.GetRequiredService<AndroidLitnetAuthorizationBrowser>());
         builder.Services.AddSingleton<AccountAuthService>();
         builder.Services.AddSingleton<AccountExportService>();
+        builder.Services.AddSingleton<OwnerDiagnosticsService>();
         builder.Services.AddSingleton<MirrorStore>();
         builder.Services.AddSingleton<MirrorProbeService>();
         builder.Services.AddSingleton<LitnetAuthService>(services => new LitnetAuthService(
             services.GetRequiredService<ISecureStorage>(), services.GetRequiredService<IPreferences>(),
             services.GetRequiredService<ILitnetAuthorizationBrowser>(),
-            legacyCredentials: services.GetRequiredService<CredentialStore>(), accounts: services.GetRequiredService<CredentialStore>()));
+            legacyCredentials: services.GetRequiredService<CredentialStore>(), accounts: services.GetRequiredService<CredentialStore>(),
+            ownerDiagnostics: services.GetRequiredService<OwnerDiagnosticsService>()));
         builder.Services.AddSingleton<ILitnetSessionProvider>(services => services.GetRequiredService<LitnetAuthService>());
         builder.Services.AddSingleton<ToastService>();
         builder.Services.AddSingleton<FormState>();

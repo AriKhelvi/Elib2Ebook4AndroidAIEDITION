@@ -17,6 +17,47 @@ public sealed class LitnetAuthServiceTests
     private const string Secret = "fake-sensitive-token-do-not-display";
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RawCallbackOrBrowserErrorIsRecordedOnlyWhilePrivateCaptureIsEnabled(bool browserThrows)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "e2e-litnet-private-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var diagnostics = new OwnerDiagnosticsService(null, password => password == "fixture", root);
+            var fixture = new Fixture();
+            fixture.Browser.Authorize = (request, _) => browserThrows
+                ? Task.FromException<Uri>(new InvalidOperationException(Secret))
+                : Task.FromResult(new Uri(LitnetOAuth.RedirectUri + "?code=" + Secret + "&state=wrong-state"));
+            var service = fixture.Service(ownerDiagnostics: diagnostics);
+
+            var hidden = await Assert.ThrowsAsync<InvalidOperationException>(() => service.SignInAsync());
+            Assert.DoesNotContain(Secret, hidden.ToString());
+            Assert.False(Directory.Exists(root));
+            await Assert.ThrowsAsync<OwnerDiagnosticsException>(() => diagnostics.EnableAsync("wrong"));
+            Assert.False(Directory.Exists(root));
+
+            await diagnostics.EnableAsync("fixture");
+            var captured = await Assert.ThrowsAsync<InvalidOperationException>(() => service.SignInAsync());
+            Assert.DoesNotContain(Secret, captured.ToString());
+            diagnostics.Disable();
+            var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
+            var written = string.Join("\n", files.Select(File.ReadAllText));
+            Assert.Contains(Secret, written);
+            Assert.Contains(browserThrows ? "litnet.browser.error" : "litnet.oauth.callback", written);
+            Assert.Empty(fixture.Handler.Requests);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.SignInAsync());
+            Assert.Equal(written, string.Join("\n", files.Select(File.ReadAllText)));
+        }
+        finally
+        {
+            Assert.StartsWith(Path.GetFullPath(Path.GetTempPath()), Path.GetFullPath(root));
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task BrowserSignInPersistsOnlyTokensInSecureStorageAndReloadsWithoutNetwork()
     {
@@ -573,9 +614,10 @@ public sealed class LitnetAuthServiceTests
         public CredentialStore Accounts => _accounts ??= new(Storage, Preferences, new ToastService());
         public LitnetAuthService MultipleAccountsService() => new(Storage, Preferences, Browser,
             () => new HttpClient(Handler, disposeHandler: false), () => UtcNow, Accounts, Accounts);
-        public LitnetAuthService Service(bool cleanLegacy = false) => new(Storage, Preferences, Browser,
+        public LitnetAuthService Service(bool cleanLegacy = false, OwnerDiagnosticsService ownerDiagnostics = null) => new(Storage, Preferences, Browser,
             () => new HttpClient(Handler, disposeHandler: false), () => UtcNow,
-            cleanLegacy ? new CredentialStore(Storage, Preferences, new ToastService()) : null);
+            cleanLegacy ? new CredentialStore(Storage, Preferences, new ToastService()) : null,
+            ownerDiagnostics: ownerDiagnostics);
         public void Seed(DateTimeOffset? expires = null)
         {
             Storage.Values[SessionKey] = JsonSerializer.Serialize(new LitnetOAuthSession(

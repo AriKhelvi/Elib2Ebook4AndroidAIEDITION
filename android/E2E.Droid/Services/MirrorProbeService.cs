@@ -7,7 +7,7 @@ namespace E2E.Droid.Services;
 public sealed record MirrorProbeResult(bool Success, string Message);
 
 /// <summary>Проверяет публичную карточку тем же загрузчиком без аккаунта и без сохранения книги.</summary>
-public sealed class MirrorProbeService
+public sealed class MirrorProbeService(OwnerDiagnosticsService ownerDiagnostics = null)
 {
     public async Task<MirrorProbeResult> CheckAsync(string canonicalUrl, string mirrorUrl, string bookUrl, CancellationToken token)
     {
@@ -22,7 +22,11 @@ public sealed class MirrorProbeService
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(35));
         var options = new Options { Url = [book.AbsoluteUri], NoChapters = true, NoImage = true, Additional = false, Timeout = 20, DelayMode = 2 };
-        using var config = BookGetterConfig.GetDefault(options, NullLogger.Instance, route);
+        var fullTrace = ownerDiagnostics?.Capture;
+        var logger = fullTrace == null ? (Microsoft.Extensions.Logging.ILogger)NullLogger.Instance
+            : new CallbackLogger(_ => { }, fullTrace: fullTrace);
+        fullTrace?.Write("mirror-probe", $"site={canonical}; mirror={mirror}; book={book}");
+        using var config = BookGetterConfig.GetDefault(options, logger, route, fullTrace);
         config.CancellationToken = deadline.Token;
         config.ValidateSelectedChapterCount = count =>
         {
@@ -45,6 +49,10 @@ public sealed class MirrorProbeService
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) { return new(false, "Проверка не завершилась за 35 секунд. Совместимость не подтверждена."); }
-        catch (Exception error) { return new(false, "Проверка не удалась: " + LogText.Clean(error.Message)); }
+        catch (Exception error)
+        {
+            fullTrace?.Write("mirror-probe-error", error.ToString());
+            return new(false, "Проверка не удалась: " + LogText.Clean(error.Message));
+        }
     }
 }

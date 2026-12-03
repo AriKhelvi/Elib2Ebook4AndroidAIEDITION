@@ -6,6 +6,23 @@ namespace E2E.Droid;
 
 internal static class AndroidNetworkDiagnostics
 {
+    public static string ReadPrivate(Context context)
+    {
+        try
+        {
+            if (context.GetSystemService(Context.ConnectivityService) is not ConnectivityManager manager)
+                return "ConnectivityManager недоступен";
+            using var network = manager.ActiveNetwork;
+            if (network == null) return "Нет активной сети";
+            using var capabilities = manager.GetNetworkCapabilities(network);
+            using var links = manager.GetLinkProperties(network);
+            // LinkProperties содержит доступные приложению IP/DNS/маршруты/MTU/прокси;
+            // NetworkCapabilities — транспорт, VPN и сетевые ограничения. Только приватный архив.
+            return $"network={network}\ncapabilities={capabilities}\nlinks={links}";
+        }
+        catch (Exception error) { return error.ToString(); }
+    }
+
     public static NetworkSnapshot Read(Context context)
     {
         try

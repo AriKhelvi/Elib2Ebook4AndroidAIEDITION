@@ -5,6 +5,8 @@ using Elib2Ebook.ExternalServices.StrokiMts;
 using System.Text.Json;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Getters;
+using Elib2Ebook.DomainServices.Misc;
+using Elib2Ebook.DomainServices.Http;
 
 namespace E2E.Droid.Services;
 
@@ -30,7 +32,7 @@ public sealed record BrowserSessionRequest(string Title, Uri Origin, BrowserSess
 
 /// <summary>Сохраняет подтверждённый провайдером вход или ограниченный снимок браузерного сеанса.</summary>
 public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthorizationBrowser browser,
-    Func<HttpClient> clientFactory = null, LitnetAuthService litnet = null)
+    Func<HttpClient> clientFactory = null, LitnetAuthService litnet = null, OwnerDiagnosticsService ownerDiagnostics = null)
 {
     private int _busy;
     public bool IsBusy => Volatile.Read(ref _busy) != 0;
@@ -47,6 +49,8 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
             throw new InvalidOperationException("Окно входа уже открыто.");
         CancellationTokenSource validationBudget = null;
+        var fullTrace = ownerDiagnostics?.Capture;
+        fullTrace?.Write("account-start", host);
         try
         {
             var existing = accountId == null ? null : await accounts.GetAccountAsync(host, accountId);
@@ -69,11 +73,12 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                 var loginPath = host switch { "ifreedom.su" => "/auth/", "boovell.ru" => "/login/", _ => null };
                 var captured = await browser.CaptureSessionAsync(new($"Вход в {site.Name}",
                     loginPath == null ? origin : new Uri(origin, loginPath), BrowserSessionSource.Universal), ct);
+                fullTrace?.Write("account-capture " + host, captured);
                 ct.ThrowIfCancellationRequested();
                 var snapshot = BrowserSiteSession.FromSiteAuthSession(new(BrowserSiteSession.Kind, captured, host));
                 if (loginPath != null)
                 {
-                    using var sessionClient = CreateValidationClient();
+                    using var sessionClient = CreateValidationClient(fullTrace);
                     validationBudget = StartValidationBudget(sessionClient, ct);
                     snapshot = await WordPressAuthorization.ValidateBrowserSessionAsync(sessionClient, snapshot, origin,
                         loginPath, validationBudget.Token);
@@ -87,7 +92,7 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                     sessionName)
                     ?? throw new InvalidOperationException("Не удалось сохранить сеанс. Повторите после разблокировки устройства.");
             }
-            using var client = CreateValidationClient();
+            using var client = CreateValidationClient(fullTrace);
             string token, kind, subject, profileName = null;
             if (LibSocialOAuth.Supports(host))
             {
@@ -95,6 +100,7 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                 // веб-сеанс только по кнопке пользователя после завершения входа.
                 token = await browser.CaptureSessionAsync(new($"Вход в {host}",
                     LibSocialBrowserSession.StartUri(host), BrowserSessionSource.LibSocialToken), ct);
+                fullTrace?.Write("account-capture " + host, token);
                 validationBudget = StartValidationBudget(client, ct);
                 subject = await LibSocialOAuth.ValidateProfileAsync(client, host, token, validationBudget.Token);
                 kind = "libsocial";
@@ -108,6 +114,7 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                     new(yandex ? "https://books.yandex.ru/" : boosty ? "https://boosty.to/" : stroki ? "https://stroki.mts.ru/" : "https://www.litres.ru/"),
                     yandex ? BrowserSessionSource.YandexCookies : boosty ? BrowserSessionSource.BoostyAuthCookie : stroki ? BrowserSessionSource.StrokiToken : BrowserSessionSource.LitresSid);
                 token = await browser.CaptureSessionAsync(request, ct);
+                fullTrace?.Write("account-capture " + host, token);
                 validationBudget = StartValidationBudget(client, ct);
                 if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl))
                     throw new InvalidOperationException("Сайт не предоставил сеанс. Войдите в свой аккаунт и повторите попытку.");
@@ -155,19 +162,27 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
         catch (OperationCanceledException error) when (!ct.IsCancellationRequested && validationBudget != null
             && (validationBudget.IsCancellationRequested || error.InnerException is TimeoutException))
         {
+            fullTrace?.Write("account-timeout " + host, error.ToString());
             throw new InvalidOperationException("Сайт не ответил вовремя при проверке входа. Проверьте подключение и повторите попытку.");
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException error) { fullTrace?.Write("account-cancelled " + host, error.ToString()); throw; }
+        catch (InvalidOperationException error) { fullTrace?.Write("account-error " + host, error.ToString()); throw; }
         catch (Exception error) when (error is not InvalidOperationException)
         {
+            fullTrace?.Write("account-error " + host, error.ToString());
             // Ошибка HTTP/JSON не должна выводить callback, код или ответ сервера.
             throw new InvalidOperationException("Не удалось подтвердить вход на сайте. Проверьте подключение и повторите попытку.");
         }
         finally { validationBudget?.Dispose(); Interlocked.Exchange(ref _busy, 0); }
     }
 
-    private HttpClient CreateValidationClient() => clientFactory?.Invoke() ?? new HttpClient(new HttpClientHandler
-        { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(45) };
+    private HttpClient CreateValidationClient(FullDiagnosticTrace fullTrace)
+    {
+        if (clientFactory != null) return clientFactory();
+        HttpMessageHandler handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+        if (fullTrace != null) handler = new FullDiagnosticHandler(fullTrace) { InnerHandler = handler };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(45) };
+    }
 
     private static CancellationTokenSource StartValidationBudget(HttpClient client, CancellationToken ct)
     {

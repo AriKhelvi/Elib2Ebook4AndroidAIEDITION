@@ -19,6 +19,7 @@ public class BookGetterConfig : IDisposable
     private HttpClient _optionalImageClient;
     private readonly CookieContainer _anonymousMirrorCookies = new();
     private BrowserSessionState _browserSessionState;
+    private FullDiagnosticTrace _fullTrace;
     private int _mirrorMetadataResponses;
     public SiteMirrorRoute MirrorRoute { get; private set; }
     public int MirrorMetadataResponses => Volatile.Read(ref _mirrorMetadataResponses);
@@ -85,10 +86,11 @@ public class BookGetterConfig : IDisposable
         TempFolder?.Dispose();
     }
 
-    public static BookGetterConfig GetDefault(Options options, ILogger logger, SiteMirrorRoute mirrorRoute = null)
+    public static BookGetterConfig GetDefault(Options options, ILogger logger, SiteMirrorRoute mirrorRoute = null, FullDiagnosticTrace fullTrace = null)
     {
         var config = new BookGetterConfig(options, null, new CookieContainer(), TempFolderFactory.Create(options.TempPath), logger);
         config.MirrorRoute = mirrorRoute;
+        config._fullTrace = fullTrace;
         config.Client = config.CreateClientCore(initializeOptionalImages: true);
         return config;
     }
@@ -124,7 +126,10 @@ public class BookGetterConfig : IDisposable
             handler.UseProxy = true;
         }
 
-        HttpMessageHandler transport = new CredentialHeaderScopeHandler(options) { InnerHandler = handler };
+        HttpMessageHandler transport = handler;
+        if (_fullTrace != null)
+            transport = new FullDiagnosticHandler(_fullTrace, handler.UseCookies ? handler.CookieContainer : null) { InnerHandler = transport };
+        transport = new CredentialHeaderScopeHandler(options) { InnerHandler = transport };
         if (_browserSessionState != null) transport = new BrowserSessionHandler(_browserSessionState) { InnerHandler = transport };
         if (MirrorRoute != null) transport = new MirrorRoutingHandler(MirrorRoute, Logger, response =>
         {

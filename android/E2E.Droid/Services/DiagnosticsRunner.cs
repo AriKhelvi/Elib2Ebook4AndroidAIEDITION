@@ -34,7 +34,8 @@ public sealed class DiagnosticsRunner(
     IPlatformServices platform,
     DownloadManager downloads,
     ToastService toasts,
-    ILogStorage logStorage)
+    ILogStorage logStorage,
+    OwnerDiagnosticsService ownerDiagnostics = null)
 {
     /// <summary>Открытый пример для пробного скачивания; доступность сайта проверяется при каждом запуске.</summary>
     public const string DefaultTestUrl = "https://tl.rulate.ru/book/273770";
@@ -63,6 +64,7 @@ public sealed class DiagnosticsRunner(
     private IReadOnlyList<SiteDiagnosticCase> _allSiteCases = [];
     private SiteRateLimitScope _rateLimits = new();
     private CancellationTokenSource _cts;
+    private FullDiagnosticTrace _fullTrace;
 
     /// <summary>1 — идёт запуск или сценарий (защита от двойного нажатия, как в DownloadManager).</summary>
     private int _busy;
@@ -227,6 +229,8 @@ public sealed class DiagnosticsRunner(
             Result = null;
             Status = "Запускаю…";
             _cts = new CancellationTokenSource();
+            _fullTrace = ownerDiagnostics?.Capture;
+            _fullTrace?.Write("diagnostics-settings", System.Text.Json.JsonSerializer.Serialize(settings));
             var ct = _cts.Token;
 
             // Тот же foreground-сервис, что у скачивания: свёрнутое приложение Android не остановит
@@ -336,7 +340,8 @@ public sealed class DiagnosticsRunner(
 
         Line("# Обозначения: [ok] — проверка прошла, [FAIL] — ошибка, [warn] — ограничение или подозрение, [skip] — пропущена, [i] — сведения.");
         Line("# HTTP-ответ и успешный TLS не доказывают работу загрузчика. Проверка примеров не гарантирует работу всех книг сайта.");
-        using var network = new NetworkDiagnostics(platform, Info);
+        using var network = new NetworkDiagnostics(platform, Info,
+            _fullTrace == null ? null : line => _fullTrace.Write("network", line));
 
         var steps = allSites ? new (string Name, Func<CancellationToken, Task> Run)[]
         {
@@ -720,14 +725,14 @@ public sealed class DiagnosticsRunner(
                     Skip(reason);
                     return null;
                 }
-                var result = await TlsProbe.ProbeAsync(new Uri(url), null, settings.Proxy, ProbeTimeout, ct);
+                var result = await TlsProbe.ProbeAsync(new Uri(url), null, settings.Proxy, ProbeTimeout, ct, fullTrace: _fullTrace);
                 // Не ответил за 20 с — пробуем ещё раз с таймаутом из настроек (до 120 с): так качает само приложение.
                 // Отличает медленный сайт от недоступного
                 var longTimeout = TimeSpan.FromSeconds(Math.Min(settings.Timeout, 120));
                 if (result.TimedOut && longTimeout > ProbeTimeout)
                 {
                     var first = result.Outcome;
-                    result = await TlsProbe.ProbeAsync(new Uri(url), null, settings.Proxy, longTimeout, ct);
+                    result = await TlsProbe.ProbeAsync(new Uri(url), null, settings.Proxy, longTimeout, ct, fullTrace: _fullTrace);
                     result.Lines.Insert(1, $"      Повтор с таймаутом {longTimeout.TotalSeconds:0} с (из настроек); первая попытка: {first}");
                 }
 
@@ -735,7 +740,7 @@ public sealed class DiagnosticsRunner(
                 // конкретную причину: влиять могут сеть, VPN и временное состояние сервера.
                 if (!result.Ok && result.TcpConnected)
                 {
-                    var tls12 = await TlsProbe.ProbeAsync(new Uri(url), null, settings.Proxy, ProbeTimeout, ct, System.Security.Authentication.SslProtocols.Tls12);
+                    var tls12 = await TlsProbe.ProbeAsync(new Uri(url), null, settings.Proxy, ProbeTimeout, ct, System.Security.Authentication.SslProtocols.Tls12, fullTrace: _fullTrace);
                     result.Tls12HttpStatusCode = tls12.HttpStatusCode;
                     result.Lines.Insert(1, tls12.Ok
                         ? $"      Проба TLS 1.2: ОТКРЫЛСЯ — {tls12.Outcome}. Результат отличается; причина может быть в сети или временном состоянии сервера"
@@ -766,7 +771,7 @@ public sealed class DiagnosticsRunner(
                 continue;
             }
             Info($"{why}: https://{ip}/ с Host: {host}");
-            var result = await TlsProbe.ProbeAsync(new Uri($"https://{ip}/"), host, settings.Proxy, ProbeTimeout, ct);
+            var result = await TlsProbe.ProbeAsync(new Uri($"https://{ip}/"), host, settings.Proxy, ProbeTimeout, ct, fullTrace: _fullTrace);
             RecordProbeRateLimit(siteUrl, result);
             Report(result);
             if (result.TlsSeen)
@@ -793,7 +798,7 @@ public sealed class DiagnosticsRunner(
         }
         else
         {
-            var sample = await TlsProbe.ProbeAsync(new Uri(sampleUrl), null, settings.Proxy, ProbeTimeout, ct);
+            var sample = await TlsProbe.ProbeAsync(new Uri(sampleUrl), null, settings.Proxy, ProbeTimeout, ct, fullTrace: _fullTrace);
             RecordProbeRateLimit(sampleUrl, sample);
             if (sample.Leaf == null)
             {
@@ -909,8 +914,8 @@ public sealed class DiagnosticsRunner(
             {
                 hadWarnings = true;
                 Line($"[warn] {item.SiteHost}: {message}");
-            }, debug: settings.DebugLog ? line => Line("  отладка ядра | " + line) : null);
-            var result = await BookPipeline.RunAsync(options, logger, null, ct);
+            }, debug: settings.DebugLog ? line => Line("  отладка ядра | " + line) : null, fullTrace: _fullTrace);
+            var result = await BookPipeline.RunAsync(options, logger, null, ct, fullTrace: _fullTrace);
             ct.ThrowIfCancellationRequested();
             Info(item.Images
                 ? $"{item.SiteHost}: файлов комикса {result.Files.Count}; проверяю архив и изображения, текстовый счётчик глав не используется"
@@ -923,6 +928,7 @@ public sealed class DiagnosticsRunner(
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            _fullTrace?.Write("diagnostics-probe-exception", ex.ToString());
             Info($"{item.SiteHost}: причина остановки пробы — {ex.GetType().Name}: {LogText.Clean(ex.Message)}");
             throw;
         }
@@ -1012,9 +1018,9 @@ public sealed class DiagnosticsRunner(
         try
         {
             var logger = new CallbackLogger(line => Line("  ядро | " + line), message => Warn($"{label}: {message}"),
-                debug: settings.DebugLog ? line => Line("  отладка ядра | " + line) : null);
+                debug: settings.DebugLog ? line => Line("  отладка ядра | " + line) : null, fullTrace: _fullTrace);
             // Необязательное превью отключено: не запрашиваем оглавление и обложку второй раз.
-            var result = await BookPipeline.RunAsync(options, logger, null, limit.Token);
+            var result = await BookPipeline.RunAsync(options, logger, null, limit.Token, fullTrace: _fullTrace);
             _cover ??= result.Info.Cover;
             if (comic)
             {
@@ -1261,6 +1267,7 @@ public sealed class DiagnosticsRunner(
     /// <summary>Строка с отметкой времени; вызывать под lock (_log).</summary>
     private void AddLine(string text)
     {
+        _fullTrace?.Write("diagnostics", text);
         text = LogText.Clean(text);
         var line = text.Length == 0 || text.StartsWith('#') ? text : $"{DateTime.Now:HH:mm:ss.fff} {text}";
         _runLog?.Append(line);

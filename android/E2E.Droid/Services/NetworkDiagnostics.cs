@@ -20,15 +20,17 @@ public sealed class NetworkDiagnostics : IDisposable
 {
     private readonly IPlatformServices _platform;
     private readonly Action<string> _write;
+    private readonly Action<string> _writePrivate;
     private readonly object _sync = new();
     private IDisposable _subscription;
     private string _previous;
     private bool _disposed;
 
-    public NetworkDiagnostics(IPlatformServices platform, Action<string> write)
+    public NetworkDiagnostics(IPlatformServices platform, Action<string> write, Action<string> writePrivate = null)
     {
         _platform = platform;
         _write = write;
+        _writePrivate = writePrivate;
         Write("старт", false);
         try { _subscription = platform.ObserveNetwork(() => Write("изменение", true)); }
         catch { SafeWrite("Сеть: наблюдение изменений недоступно"); }
@@ -39,6 +41,11 @@ public sealed class NetworkDiagnostics : IDisposable
         lock (_sync)
         {
             if (_disposed) return;
+            if (_writePrivate != null)
+            {
+                try { _writePrivate($"Сеть ({reason}, {DateTimeOffset.UtcNow:O}): {_platform.DescribePrivateNetwork()}"); }
+                catch { /* Приватная запись не влияет на сеть и обычный журнал. */ }
+            }
             var description = Read(_platform);
             if (onlyChanged && description == _previous) return;
             _previous = description;

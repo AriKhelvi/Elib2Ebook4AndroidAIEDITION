@@ -192,7 +192,7 @@ public static class BookPipeline
     /// <param name="ct">Отмена. Ядро токен не принимает, поэтому отмена реализована через закрытие HttpClient.</param>
     /// <exception cref="OperationCanceledException">Если загрузку отменили.</exception>
     public static async Task<BookJobResult> RunAsync(Options options, ILogger logger, Action<BookPreview> onPreview, CancellationToken ct,
-        SiteMirrorRoute mirrorRoute = null, bool mirrorSelectionCaptured = false)
+        SiteMirrorRoute mirrorRoute = null, bool mirrorSelectionCaptured = false, FullDiagnosticTrace fullTrace = null)
     {
         NormalizeAdditionalTypes(options);
         Directory.CreateDirectory(options.SavePath);
@@ -219,7 +219,15 @@ public static class BookPipeline
 
         // Стандартная конфигурация ядра: HttpClient с CookieContainer, распаковкой gzip/brotli,
         // прокси из настроек и таймаутом options.Timeout (ВАЖНО: 0 в Options = ошибка, задаём явно)
-        var config = BookGetterConfig.GetDefault(options, logger, mirrorRoute);
+        // Только отдельный журнал владельца: обычная сериализация Options намеренно исключает сеанс.
+        if (fullTrace != null)
+            fullTrace.Write("pipeline-options", System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Options = options,
+                Session = options.SiteSession == null ? null : new { options.SiteSession.Kind, options.SiteSession.Host, options.SiteSession.AccessToken },
+                Mirror = mirrorRoute
+            }));
+        var config = BookGetterConfig.GetDefault(options, logger, mirrorRoute, fullTrace);
         config.CancellationToken = ct;
         MangaDownloadLimit.Apply(config, url);
 

@@ -40,6 +40,8 @@ public sealed class AndroidPlatformServices : IPlatformServices
 
     public NetworkSnapshot DescribeNetwork() => AndroidNetworkDiagnostics.Read(Context);
 
+    public string DescribePrivateNetwork() => AndroidNetworkDiagnostics.ReadPrivate(Context);
+
     public IDisposable ObserveNetwork(Action changed) => AndroidNetworkDiagnostics.Observe(Context, changed);
 
     public bool IsBackgroundWorkRunning => DownloadService.IsRunning;

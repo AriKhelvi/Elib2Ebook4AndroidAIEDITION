@@ -5,6 +5,23 @@ namespace ServiceTests;
 public sealed class NetworkDiagnosticsTests
 {
     [Fact]
+    public void PrivateNetworkDetailsAreReadOnlyForExplicitPrivateWriter()
+    {
+        var platform = new NetworkPlatform();
+        var normal = new List<string>();
+        var privateEntries = new List<string>();
+        using (var ordinary = new NetworkDiagnostics(platform, normal.Add))
+            Assert.Equal(0, platform.PrivateReads);
+        using (var full = new NetworkDiagnostics(platform, normal.Add, privateEntries.Add))
+        {
+            platform.Signal();
+            Assert.Equal(2, platform.PrivateReads);
+            Assert.All(privateEntries, line => Assert.Contains("private-IP-DNS-route", line));
+        }
+        Assert.DoesNotContain(normal, line => line.Contains("private-IP-DNS-route"));
+    }
+
+    [Fact]
     public void RunLogsInitialNetworkChangesAndStopsObservingOnDispose()
     {
         var platform = new NetworkPlatform();
@@ -64,9 +81,11 @@ public sealed class NetworkDiagnosticsTests
         public NetworkSnapshot Snapshot = new("Wi-Fi", true, true, true, false, false, false, "выключен", "нет");
         public bool FailRead, FailObserve;
         public int UnsubscribeCalls;
+        public int PrivateReads;
         private Action _changed;
         public void Signal() => _changed?.Invoke();
         public NetworkSnapshot DescribeNetwork() => FailRead ? throw new InvalidOperationException("private-device-data") : Snapshot;
+        public string DescribePrivateNetwork() { PrivateReads++; return "private-IP-DNS-route"; }
         public IDisposable ObserveNetwork(Action changed)
         {
             if (FailObserve) throw new InvalidOperationException("private-device-data");

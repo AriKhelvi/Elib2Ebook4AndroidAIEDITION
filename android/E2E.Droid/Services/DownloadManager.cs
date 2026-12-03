@@ -118,7 +118,8 @@ public sealed class DownloadManager(
     HistoryStore history,
     ToastService toasts,
     ILitnetSessionProvider litnetSessions = null,
-    CredentialStore credentials = null)
+    CredentialStore credentials = null,
+    OwnerDiagnosticsService ownerDiagnostics = null)
 {
     /// <summary>Журнал ограничен, чтобы книга на тысячу глав не съела память.</summary>
     private const int MaxLogLines = 3000;
@@ -273,7 +274,8 @@ public sealed class DownloadManager(
                     "Не удалось выбрать сохранённый аккаунт. Проверьте вход во вкладке «Сайты»."), ToastKind.Error, 8);
                 return false;
             }
-            var job = new Job(request) { Debug = settings.DebugLog };
+            var fullTrace = ownerDiagnostics?.Capture;
+            var job = new Job(request) { Debug = settings.DebugLog || fullTrace != null, FullTrace = fullTrace };
             lock (_sync)
             {
                 _job = job;
@@ -435,7 +437,9 @@ public sealed class DownloadManager(
     /// <summary>Фоновая часть задания. Что бы ни случилось, заканчивается Finish — «вечного» скачивания не будет.</summary>
     private async Task RunAsync(Job job)
     {
-        using var network = job.Debug ? new NetworkDiagnostics(platform, line => DebugLine(job, line)) : null;
+        job.FullTrace?.Write("download-start", $"E2E {platform.AppVersion}; build={platform.BuildNumber}; commit={BuildInfo.Commit}; urls={string.Join("\n", job.Request.Urls)}");
+        using var network = job.Debug ? new NetworkDiagnostics(platform, line => DebugLine(job, line),
+            job.FullTrace == null ? null : line => job.FullTrace.Write("network", line)) : null;
         // «Подробный журнал»: каждая проверка сертификата — строкой в журнал этого задания
         Action<string> tlsTrace = line => DebugLine(job, "TLS " + line);
         if (job.Debug)
@@ -470,6 +474,7 @@ public sealed class DownloadManager(
         {
             CertificatePolicy.Traced -= tlsTrace;
             Finish(job);
+            job.FullTrace?.Write("download-finish", $"cancelled={job.Cancelled}; errors={job.Errors.Count}; warnings={job.WarningCount}");
         }
     }
 
@@ -533,7 +538,7 @@ public sealed class DownloadManager(
                     {
                         if (job.Warnings.Count < 50) job.Warnings.Add(LogText.Clean($"{url}: {line}"));
                     }
-                }, debug: job.Debug ? line => DebugLine(job, line) : null);
+                }, debug: job.Debug ? line => DebugLine(job, line) : null, fullTrace: job.FullTrace);
                 if (options.ChapterCachePath == Path.Combine(FileSystem.AppDataDirectory, "chapter-cache"))
                     await ChapterTextCache.MigrateAsync(Path.Combine(FileSystem.CacheDirectory, "chapter-cache"),
                         options.ChapterCachePath, logger, ct);
@@ -555,7 +560,7 @@ public sealed class DownloadManager(
                         SetPreview(job, p);
                         NotifyChanged();
                     }
-                }, ct, request.MirrorByUrl?.GetValueOrDefault(url), mirrorSelectionCaptured: request.MirrorByUrl != null);
+                }, ct, request.MirrorByUrl?.GetValueOrDefault(url), mirrorSelectionCaptured: request.MirrorByUrl != null, fullTrace: job.FullTrace);
 
                 // Отменили, пока ядро работало: сохранять уже нечего
                 ct.ThrowIfCancellationRequested();
@@ -970,6 +975,7 @@ public sealed class DownloadManager(
     /// <summary>Короткая ошибка — в статус; очищенный стек — построчно в обычный журнал.</summary>
     private void WriteException(Job job, string summary, Exception exception)
     {
+        job.FullTrace?.Write("download-exception", summary + Environment.NewLine + exception);
         if (job.Cancelled) return;
         Write(job, LogText.CleanLines(ReadLines(summary)).FirstOrDefault());
         // Очищаем строки вместе до добавления времени: продолжения заголовков и ключей тоже секретны.
@@ -992,6 +998,7 @@ public sealed class DownloadManager(
     /// <summary>Строка журнала от ядра или от нас: в журнал, в статус и (не чаще раза в секунду) в шторку.</summary>
     private void Write(Job job, string line)
     {
+        job.FullTrace?.Write("download", line);
         if (job.Cancelled || string.IsNullOrWhiteSpace(line))
         {
             return;
@@ -1027,6 +1034,7 @@ public sealed class DownloadManager(
     /// <summary>Строка «Подробного журнала»: только в журнал (статус и шторку не трогает), только если он включён.</summary>
     private void DebugLine(Job job, string line)
     {
+        job.FullTrace?.Write("download-debug", line);
         if (!job.Debug || job.Cancelled)
         {
             return;
@@ -1150,6 +1158,7 @@ public sealed class DownloadManager(
         /// <summary>Задание держит foreground-сервис (снимается в Cancel или Finish). Только под _sync.</summary>
         public bool HoldsService;
 
+        public FullDiagnosticTrace FullTrace { get; init; }
         /// <summary>«Подробный журнал» включён на момент запуска (см. AppSettings.DebugLog).</summary>
         public bool Debug { get; init; }
 

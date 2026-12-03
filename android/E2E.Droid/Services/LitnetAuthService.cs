@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Elib2Ebook.DomainServices.Configs;
+using Elib2Ebook.DomainServices.Http;
 using Elib2Ebook.ExternalServices.Litnet;
 using Microsoft.Maui.Storage;
 
@@ -26,6 +27,7 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly CredentialStore _legacyCredentials;
     private readonly CredentialStore _accounts;
+    private readonly OwnerDiagnosticsService _ownerDiagnostics;
     private readonly Dictionary<string, ILitnetSessionProvider> _accountProviders = [];
     public string SelectedAccountId { get; private set; }
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -43,11 +45,12 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
 
     public LitnetAuthService(ISecureStorage secureStorage, IPreferences preferences, ILitnetAuthorizationBrowser browser,
         Func<HttpClient> clientFactory = null, Func<DateTimeOffset> utcNow = null, CredentialStore legacyCredentials = null,
-        CredentialStore accounts = null)
+        CredentialStore accounts = null, OwnerDiagnosticsService ownerDiagnostics = null)
     {
         _storage = secureStorage;
         _preferences = preferences;
         _browser = browser;
+        _ownerDiagnostics = ownerDiagnostics;
         _clientFactory = clientFactory ?? CreateHttpClient;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _legacyCredentials = legacyCredentials;
@@ -117,6 +120,11 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
             _pendingPersistence = false;
             return new BrowserAuthSession(refreshed.AccessToken, refreshed.DeviceId);
         }
+        catch (Exception error)
+        {
+            _ownerDiagnostics?.Capture?.Write("litnet.session.error", error.ToString());
+            throw;
+        }
         finally
         {
             _gate.Release();
@@ -143,10 +151,20 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
             }
             finally { _gate.Release(); }
 
+            _ownerDiagnostics?.Capture?.Write("litnet.oauth.start", request.AuthorizationUri.AbsoluteUri);
             Uri callback;
             try { callback = await _browser.AuthorizeAsync(request, login.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { throw new OperationCanceledException("Вход в Litnet отменён.", login.Token); }
-            catch { throw new InvalidOperationException("Не удалось открыть или завершить окно входа Litnet."); }
+            catch (OperationCanceledException error)
+            {
+                _ownerDiagnostics?.Capture?.Write("litnet.browser.cancel", error.ToString());
+                throw new OperationCanceledException("Вход в Litnet отменён.", login.Token);
+            }
+            catch (Exception error)
+            {
+                _ownerDiagnostics?.Capture?.Write("litnet.browser.error", error.ToString());
+                throw new InvalidOperationException("Не удалось открыть или завершить окно входа Litnet.");
+            }
+            _ownerDiagnostics?.Capture?.Write("litnet.oauth.callback", callback?.OriginalString);
             login.Token.ThrowIfCancellationRequested();
             var code = LitnetOAuth.ValidateCallback(request, callback);
             using var client = _clientFactory();
@@ -176,10 +194,13 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
             }
             finally { _gate.Release(); }
         }
-        catch (Exception error) when (error is not (OperationCanceledException or HttpRequestException
-                                                       or TimeoutException or LitnetAuthStorageException or InvalidDataException))
+        catch (Exception error)
         {
-            throw new InvalidOperationException("Не удалось завершить вход в Litnet. Повторите попытку.");
+            _ownerDiagnostics?.Capture?.Write("litnet.sign-in.error", error.ToString());
+            if (error is not (OperationCanceledException or HttpRequestException
+                or TimeoutException or LitnetAuthStorageException or InvalidDataException))
+                throw new InvalidOperationException("Не удалось завершить вход в Litnet. Повторите попытку.");
+            throw;
         }
         finally
         {
@@ -265,8 +286,9 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
             _loaded = true;
             if (session != null) TryRemoveLegacyCredentials();
         }
-        catch
+        catch (Exception error)
         {
+            _ownerDiagnostics?.Capture?.Write("litnet.storage.read.error", error.ToString());
             throw new LitnetAuthStorageException("Не удалось прочитать сеанс Litnet из защищённого хранилища. Разблокируйте устройство или выполните вход заново.");
         }
     }
@@ -348,8 +370,9 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
     private async Task PersistAsync(LitnetOAuthSession session)
     {
         try { await _storage.SetAsync(SessionKey, JsonSerializer.Serialize(session)).ConfigureAwait(false); }
-        catch
+        catch (Exception error)
         {
+            _ownerDiagnostics?.Capture?.Write("litnet.storage.write.error", error.ToString());
             throw new LitnetAuthStorageException("Не удалось сохранить сеанс Litnet в защищённом хранилище. Разблокируйте устройство и повторите попытку.");
         }
     }
@@ -399,10 +422,16 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
         }
     }
 
-    private static HttpClient CreateHttpClient() => new(new HttpClientHandler
+    private HttpClient CreateHttpClient()
     {
-        AllowAutoRedirect = false,
-        UseCookies = false
-        // Системная проверка TLS обязательна: настройка AllowInsecureTls здесь не применяется.
-    }) { Timeout = TimeSpan.FromSeconds(30) };
+        HttpMessageHandler handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false
+            // Системная проверка TLS обязательна: настройка AllowInsecureTls здесь не применяется.
+        };
+        if (_ownerDiagnostics?.Capture is { } trace)
+            handler = new FullDiagnosticHandler(trace) { InnerHandler = handler };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+    }
 }

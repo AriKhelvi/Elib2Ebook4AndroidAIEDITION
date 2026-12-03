@@ -362,6 +362,8 @@ public sealed class AccountAuthServiceTests
         Assert.Equal("https://api.cdnlibs.org/api/auth/me", fixture.Handler.Url);
         Assert.Equal("Bearer " + fixture.Browser.Session, fixture.Handler.Authorization);
         Assert.Equal(siteId, fixture.Handler.SiteId);
+        Assert.Equal($"https://{host}/", fixture.Handler.Referrer);
+        Assert.Equal("application/json", fixture.Handler.Accept);
         Assert.Equal("libsocial", account.Credential.Session.Kind);
         Assert.Equal("42", account.Credential.Session.Subject);
         Assert.Equal(fixture.Browser.Session, account.Credential.Session.AccessToken);
@@ -374,6 +376,10 @@ public sealed class AccountAuthServiceTests
     [InlineData("{\"data\":{\"name\":\"Guest\"}}", 200)]
     [InlineData("private-response", 200)]
     [InlineData("{\"data\":{\"id\":42}}", 401)]
+    [InlineData("<html>private-protection-page</html>", 403)]
+    [InlineData("<html>private-protection-page</html>", 200)]
+    [InlineData("{\"data\":{\"id\":42}}", 302)]
+    [InlineData("{\"error\":\"private-server-error\",\"data\":{\"id\":42}}", 200)]
     public async Task LibSocialUnconfirmedProfileDoesNotReplaceAnExistingAccount(string response, int status)
     {
         var fixture = new Fixture(response);
@@ -382,6 +388,23 @@ public sealed class AccountAuthServiceTests
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("ranobelib.me", null));
         Assert.Equal(previous.Id, (await fixture.Store.GetActiveAccountAsync("ranobelib.me")).Id);
         Assert.Single(await fixture.Store.GetAccountsAsync("ranobelib.me"));
+        Assert.DoesNotContain("private", error.ToString());
+        Assert.False(fixture.Service.IsBusy);
+    }
+
+    [Theory]
+    [InlineData("https://api.cdnlibs.org/api")]
+    [InlineData("https://different.example/api/auth/me")]
+    public async Task LibSocialRedirectedProfileDoesNotSaveOrReplaceAccount(string finalUrl)
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        fixture.Handler.FinalUrl = finalUrl;
+        var previous = await fixture.Store.SaveAccountAsync("mangalib.me", new("previous", "previous-password"));
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("mangalib.me", null));
+
+        Assert.Equal(previous.Id, (await fixture.Store.GetActiveAccountAsync("mangalib.me")).Id);
+        Assert.Single(await fixture.Store.GetAccountsAsync("mangalib.me"));
         Assert.DoesNotContain("private", error.ToString());
         Assert.False(fixture.Service.IsBusy);
     }
@@ -400,6 +423,98 @@ public sealed class AccountAuthServiceTests
         Assert.False(fixture.Service.IsBusy);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrivateLibSocialCaptureKeepsFailedSessionOnlyInExplicitOwnerTrace(bool transportFailure)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "e2e-auth-private-tests-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var owner = new OwnerDiagnosticsService(new UnusedLogStorage(), value => value == "synthetic-gate", directory);
+            await owner.EnableAsync("synthetic-gate");
+            var captureDirectory = owner.Capture.DirectoryPath;
+            var fixture = new Fixture("<html>synthetic-private-server-body</html>", owner);
+            fixture.Browser.Session = "synthetic-captured-libsocial-token";
+            fixture.Handler.Status = HttpStatusCode.Forbidden;
+            if (transportFailure) fixture.Handler.Failure = new HttpRequestException("synthetic-private-network-detail");
+            var previous = await fixture.Store.SaveAccountAsync("mangalib.me", new("previous", "previous-password"));
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("mangalib.me", null));
+            // Экран показывает только безопасную ошибку сервисного слоя.
+            fixture.Toasts.Show(error.Message, ToastKind.Error);
+            owner.Disable();
+
+            var privateText = ReadPrivateText(captureDirectory);
+            Assert.Contains(fixture.Browser.Session, privateText);
+            Assert.Contains("account-capture mangalib.me", privateText);
+            Assert.Contains("account-error mangalib.me", privateText);
+            Assert.Contains(transportFailure ? "synthetic-private-network-detail" : "HTTP 403", privateText);
+            Assert.Equal(previous.Id, (await fixture.Store.GetActiveAccountAsync("mangalib.me")).Id);
+            Assert.Single(await fixture.Store.GetAccountsAsync("mangalib.me"));
+            Assert.False(fixture.Service.IsBusy);
+            Assert.DoesNotContain("synthetic-", error.ToString());
+            Assert.DoesNotContain("synthetic-", string.Join("\n", fixture.Toasts.Toasts.Select(toast => toast.Text)));
+            Assert.DoesNotContain("synthetic-", string.Join("\n", fixture.Preferences.Values.Values));
+            Assert.DoesNotContain(fixture.Browser.Session, string.Join("\n", fixture.Storage.Values.Values));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public async Task LibSocialFailureWithOwnerModeOffCreatesNoPrivateCapture()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "e2e-auth-private-off-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var owner = new OwnerDiagnosticsService(new UnusedLogStorage(), _ => true, directory);
+            var fixture = new Fixture("<html>synthetic-private-response</html>", owner);
+            fixture.Browser.Session = "synthetic-captured-libsocial-token";
+            fixture.Handler.Status = HttpStatusCode.Forbidden;
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("mangalib.me", null));
+            Assert.False(owner.IsEnabled);
+            Assert.False(owner.HasCapture);
+            Assert.False(Directory.Exists(directory));
+            Assert.DoesNotContain("synthetic-", error.ToString());
+            Assert.Empty(await fixture.Store.GetAccountsAsync("mangalib.me"));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LibSocialOwnerCaptureIsFixedAtOperationStartAndDisableRevokesOldReference(bool enabledAtStart)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "e2e-auth-private-race-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var owner = new OwnerDiagnosticsService(new UnusedLogStorage(), _ => true, directory);
+            if (enabledAtStart) await owner.EnableAsync("synthetic-gate");
+            var fixture = new Fixture("{\"data\":{\"id\":42}}", owner);
+            fixture.Browser.Session = "synthetic-delayed-captured-token";
+            fixture.Browser.Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var operation = fixture.Service.SignInAsync("mangalib.me", null);
+            Assert.False(operation.IsCompleted);
+            var captureDirectory = owner.Capture?.DirectoryPath;
+            if (enabledAtStart) owner.Disable();
+            else
+            {
+                await owner.EnableAsync("synthetic-gate");
+                captureDirectory = owner.Capture.DirectoryPath;
+            }
+            fixture.Browser.Release.SetResult(true);
+            Assert.NotNull(await operation);
+            owner.Disable();
+
+            Assert.DoesNotContain(fixture.Browser.Session, ReadPrivateText(captureDirectory));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    private static string ReadPrivateText(string directory) => string.Join("\n",
+        Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Select(File.ReadAllText));
+
     private static string SessionFor(string host) => host switch
     {
         "ifreedom.su" or "boovell.ru" => BrowserSnapshot($"https://{host}", "wordpress_logged_in_fixture=private-cookie"),
@@ -412,16 +527,17 @@ public sealed class AccountAuthServiceTests
     {
         public readonly MemoryStorage Storage = new();
         public readonly MemoryPreferences Preferences = new();
+        public readonly ToastService Toasts = new();
         public readonly Browser Browser = new();
         public readonly Handler Handler;
         public readonly CredentialStore Store;
         public readonly AccountAuthService Service;
         public TimeSpan ClientTimeout = TimeSpan.FromSeconds(45);
-        public Fixture(string response)
+        public Fixture(string response, OwnerDiagnosticsService owner = null)
         {
             Handler = new(response);
-            Store = new(Storage, Preferences, new ToastService());
-            Service = new(Store, Browser, () => new HttpClient(Handler, disposeHandler: false) { Timeout = ClientTimeout });
+            Store = new(Storage, Preferences, Toasts);
+            Service = new(Store, Browser, () => new HttpClient(Handler, disposeHandler: false) { Timeout = ClientTimeout }, ownerDiagnostics: owner);
         }
     }
 
@@ -451,8 +567,10 @@ public sealed class AccountAuthServiceTests
 
     private sealed class Handler(string response) : HttpMessageHandler
     {
-        public string Url, Sid, Cookies, StrokiToken, Authorization, SiteId;
+        public string Url, Sid, Cookies, StrokiToken, Authorization, SiteId, Referrer, Accept;
+        public string FinalUrl;
         public string SetCookie;
+        public Exception Failure;
         public HttpStatusCode Status = HttpStatusCode.OK;
         public Func<int, HttpContent> ContentFactory;
         public int Calls;
@@ -461,15 +579,23 @@ public sealed class AccountAuthServiceTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++;
+            if (Failure != null) return Task.FromException<HttpResponseMessage>(Failure);
             Method = request.Method;
             NoCache = request.Headers.CacheControl?.NoCache == true && request.Headers.CacheControl.NoStore;
             Url = request.RequestUri.AbsoluteUri;
             Authorization = request.Headers.Authorization?.ToString();
+            Referrer = request.Headers.Referrer?.AbsoluteUri;
+            Accept = request.Headers.Accept.ToString();
             SiteId = request.Headers.TryGetValues("Site-Id", out var site) ? site.Single() : null;
             Sid = request.Headers.TryGetValues("Session-Id", out var sid) ? sid.Single() : null;
             Cookies = request.Headers.TryGetValues("Cookie", out var cookies) ? cookies.Single() : null;
             StrokiToken = request.Headers.TryGetValues("access-token", out var token) ? token.Single() : null;
-            var result = new HttpResponseMessage(Status) { Content = ContentFactory?.Invoke(Calls) ?? new StringContent(response) };
+            var result = new HttpResponseMessage(Status)
+            {
+                RequestMessage = FinalUrl == null ? request : new HttpRequestMessage(HttpMethod.Get, FinalUrl),
+                Content = ContentFactory?.Invoke(Calls) ?? new StringContent(response, System.Text.Encoding.UTF8,
+                    response.TrimStart().StartsWith('<') ? "text/html" : "application/json")
+            };
             if (SetCookie != null) result.Headers.TryAddWithoutValidation("Set-Cookie", SetCookie);
             return Task.FromResult(result);
         }
@@ -477,6 +603,7 @@ public sealed class AccountAuthServiceTests
 
     private sealed class StalledContent : HttpContent
     {
+        public StalledContent() => Headers.ContentType = new("application/json");
         public TaskCompletionSource<bool> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         protected override bool TryComputeLength(out long length) { length = 0; return false; }
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext context)
@@ -501,6 +628,21 @@ public sealed class AccountAuthServiceTests
         public T Get<T>(string key, T defaultValue, string sharedName = null)
             => Values.TryGetValue(key, out var value) ? (T)(object)value : defaultValue;
         public void Set<T>(string key, T value, string sharedName = null) => Values[key] = (string)(object)value;
+    }
+
+    private sealed class UnusedLogStorage : ILogStorage
+    {
+        public string DestinationLabel => "Unused";
+        public Task<bool> EnsureWriteAccessAsync() => throw new InvalidOperationException("Не ожидался экспорт из входа.");
+        public Task<IReadOnlyList<SavedFile>> SaveTreeAsync(string sourceDir, Func<SavedFile, SavedFile> decorate,
+            CancellationToken cancellationToken = default, IProgress<StorageProgress> progress = null)
+            => throw new InvalidOperationException("Не ожидался экспорт из входа.");
+        public Task<bool> PickFolderAsync() => throw new NotSupportedException();
+        public void ResetFolder() => throw new NotSupportedException();
+        public bool Exists(SavedFile file) => false;
+        public bool Delete(SavedFile file) => throw new NotSupportedException();
+        public bool Open(SavedFile file) => false;
+        public void Share(IReadOnlyCollection<SavedFile> files) => throw new InvalidOperationException("Не ожидалась отправка из входа.");
     }
 }
 
