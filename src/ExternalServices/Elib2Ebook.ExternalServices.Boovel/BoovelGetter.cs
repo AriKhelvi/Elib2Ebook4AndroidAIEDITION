@@ -15,6 +15,12 @@ public class BoovelGetter(BookGetterConfig config) : GetterBase(config)
 {
     protected override Uri SystemUrl => new("https://boovell.ru/");
 
+    public override Task Authorize()
+        => WordPressAuthorization.AuthorizeAsync(Config, SystemUrl, "/login/", "Boovell");
+
+    public override Task AuthorizeBrowserSession()
+        => WordPressAuthorization.ValidateBrowserSessionAsync(Config, SystemUrl, "/login/", "Boovell");
+
     protected override string GetId(Uri url)
     {
         return url.GetSegment(2);
@@ -62,6 +68,7 @@ public class BoovelGetter(BookGetterConfig config) : GetterBase(config)
             if (chapterDoc != null)
             {
                 chapter.Images = await GetImages(chapterDoc, SystemUrl);
+                EnsureChapterContent(chapterDoc);
                 chapter.Content = chapterDoc.DocumentNode.InnerHtml;
             }
 
@@ -87,6 +94,7 @@ public class BoovelGetter(BookGetterConfig config) : GetterBase(config)
     private async Task<HtmlDocument> GetChapter(UrlChapter urlChapter)
     {
         var doc = await Config.Client.GetHtmlDocWithTriesAsync(urlChapter.Url);
+        EnsureChapterAccess(doc);
         var payload = doc.QuerySelector("#chapter-content")?.InnerText;
         var postId = doc.QuerySelector("body")?.GetAttributeValue("data-post-id", null);
         if (string.IsNullOrWhiteSpace(payload) || string.IsNullOrWhiteSpace(postId))
@@ -114,10 +122,26 @@ public class BoovelGetter(BookGetterConfig config) : GetterBase(config)
         await cs.CopyToAsync(output, Config.CancellationToken);
 
         var content = Encoding.UTF8.GetString(output.ToArray()).AsHtmlDoc();
+        EnsureChapterAccess(content);
         RemoveHiddenServiceNodes(content);
-        if (string.IsNullOrWhiteSpace(content.DocumentNode.InnerText) && content.QuerySelector("img[src]") == null)
-            throw new InvalidOperationException("Boovell вернул пустую главу. Неполная книга не будет сохранена.");
+        EnsureChapterContent(content);
         return content;
+    }
+
+    private static void EnsureChapterContent(HtmlDocument content)
+    {
+        // Проверяем повторно после GetImages: единственная картинка могла быть отключена
+        // или недоступна. Пустая выбранная глава не должна исчезнуть из успешной книги.
+        if (string.IsNullOrWhiteSpace(content.DocumentNode.GetText()) && content.QuerySelector("img[src]") == null)
+            throw new InvalidOperationException("Boovell вернул пустую главу. Неполная книга не будет сохранена.");
+    }
+
+    private static void EnsureChapterAccess(HtmlDocument doc)
+    {
+        // Публичный ответ главы 116 от 03.12.2026: HTTP 200 и div.need_auth вместо Base64.
+        // Не считаем эту страницу текстом и не пропускаем главу при сборке полной книги.
+        if (doc.QuerySelector(".need_auth, #loginform") != null)
+            throw new InvalidOperationException("Boovell требует вход для выбранной главы. Во вкладке «Сайты» войдите через встроенный браузер и нажмите «Перехватить токен». Неполная книга не будет сохранена.");
     }
 
     private static void RemoveHiddenServiceNodes(HtmlDocument doc)

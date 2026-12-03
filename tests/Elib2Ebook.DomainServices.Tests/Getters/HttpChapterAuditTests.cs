@@ -44,14 +44,15 @@ public class HttpChapterAuditTests
     }
 
     [Fact]
-    public async Task FreedomPurchaseRequirementIsReported()
+    public async Task FreedomPurchaseRequirementStopsIncompleteBook()
     {
         var logger = new AfAuditSupport.AuditLogger();
         using var getter = new FreedomGetter(AfAuditSupport.Config(new AfAuditSupport.Handler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         { Content = new StringContent("<div class='entry-content'><div class='single-notice'>Для чтения купите главу.</div></div>") }), logger: logger));
         var method = typeof(FreedomGetterBase).GetMethod("GetChapter", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var result = await (Task<HtmlDocument>)method.Invoke(getter, [new Uri("https://ifreedom.su/chapter/1")])!;
-        Assert.Null(result);
-        Assert.Contains("требует покупки", Assert.Single(logger.Warnings));
+        var task = (Task<HtmlDocument>)method.Invoke(getter, [new Uri("https://ifreedom.su/chapter/1")])!;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => task);
+        Assert.Contains("требует покупки", error.Message);
+        Assert.Empty(logger.Warnings);
     }
 }

@@ -58,10 +58,91 @@ public sealed class AccountAuthServiceTests
         Assert.Single(await fixture.Store.GetAccountsAsync("browser-fixture.example"));
     }
 
-    private static string BrowserSnapshot(string origin) => new BrowserSiteSession
+    [Theory]
+    [InlineData("ifreedom.su", "/auth/")]
+    [InlineData("boovell.ru", "/login/")]
+    public async Task WordPressCaptureOpensLoginAndSavesOnlyServerConfirmedSession(string host, string loginPath)
+    {
+        SupportedSites.Configure([]);
+        var fixture = new Fixture("<html><body class='site logged-in'><p>Reader</p></body></html>");
+        var previous = await fixture.Store.SaveAccountAsync(host, new("old-reader", "private-password"));
+        fixture.Browser.Session = BrowserSnapshot($"https://{host}", "wordpress_logged_in_fixture=private-cookie");
+
+        var added = await fixture.Service.SignInAsync(host, "Браузер");
+
+        Assert.Equal($"https://{host}{loginPath}", fixture.Browser.Request.Origin.AbsoluteUri);
+        Assert.Equal(BrowserSessionSource.Universal, fixture.Browser.Request.Source);
+        Assert.Equal($"https://{host}/", fixture.Handler.Url);
+        Assert.Equal("wordpress_logged_in_fixture=private-cookie", fixture.Handler.Cookies);
+        Assert.True(fixture.Handler.NoCache);
+        Assert.Equal(HttpMethod.Get, fixture.Handler.Method);
+        Assert.Equal(1, fixture.Handler.Calls);
+        Assert.Equal(BrowserSiteSession.Kind, added.Credential.Session.Kind);
+        Assert.Null(added.Credential.Session.Subject);
+        Assert.Equal("private-password", (await fixture.Store.GetAccountAsync(host, previous.Id)).Credential.Password);
+        Assert.Equal(added.Id, (await fixture.Store.GetActiveAccountAsync(host)).Id);
+        Assert.DoesNotContain("private", string.Join("\n", fixture.Preferences.Values.Values));
+        Assert.False(fixture.Service.IsBusy);
+    }
+
+    [Theory]
+    [InlineData("ifreedom.su", "<body><p>Guest private-response</p></body>", "wordpress_logged_in_fixture=private-cookie", 200)]
+    [InlineData("boovell.ru", "<body><p>Guest private-response</p></body>", "wordpress_logged_in_fixture=private-cookie", 200)]
+    [InlineData("ifreedom.su", "<body class='logged-in'><form id='loginform'>private-response</form></body>", "wordpress_logged_in_fixture=private-cookie", 200)]
+    [InlineData("boovell.ru", "<body class='logged-in'><div id='login_error'>private-response</div></body>", "wordpress_logged_in_fixture=private-cookie", 200)]
+    [InlineData("ifreedom.su", "<body class='logged-in'></body>", "wordpress_test_cookie=private-cookie", 200)]
+    [InlineData("boovell.ru", "<body class='logged-in'></body>", "wordpress_test_cookie=private-cookie", 200)]
+    [InlineData("ifreedom.su", "<body>private-response</body>", "wordpress_logged_in_fixture=private-cookie", 403)]
+    [InlineData("boovell.ru", "<body>private-response</body>", "wordpress_logged_in_fixture=private-cookie", 302)]
+    public async Task WordPressGuestExpiredOrRejectedCapturePreservesPreviousAccount(string host, string response, string cookie, int status)
+    {
+        SupportedSites.Configure([]);
+        var fixture = new Fixture(response);
+        fixture.Handler.Status = (HttpStatusCode)status;
+        var previous = await fixture.Store.SaveAccountAsync(host, new("old-reader", "private-password"));
+        fixture.Browser.Session = BrowserSnapshot($"https://{host}", cookie);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync(host, null));
+
+        Assert.Single(await fixture.Store.GetAccountsAsync(host));
+        Assert.Equal(previous.Id, (await fixture.Store.GetActiveAccountAsync(host)).Id);
+        Assert.DoesNotContain("private", error.ToString());
+        Assert.False(fixture.Service.IsBusy);
+    }
+
+    [Theory]
+    [InlineData("ifreedom.su")]
+    [InlineData("boovell.ru")]
+    public async Task WordPressCapturePersistsCookieRenewedDuringServerConfirmation(string host)
+    {
+        SupportedSites.Configure([]);
+        var fixture = new Fixture("<body class='logged-in'></body>");
+        fixture.Browser.Session = BrowserSnapshot($"https://{host}", "wordpress_logged_in_fixture=private-old-cookie");
+        fixture.Handler.SetCookie = "wordpress_logged_in_fixture=private-renewed-cookie; Path=/; Secure; HttpOnly";
+        var account = await fixture.Service.SignInAsync(host, null);
+        var stored = BrowserSiteSession.Deserialize(account.Credential.Session.AccessToken);
+        Assert.Equal("wordpress_logged_in_fixture=private-renewed-cookie", Assert.Single(stored.Scopes).Cookie);
+        Assert.DoesNotContain("private-old-cookie", account.Credential.Session.AccessToken);
+        Assert.DoesNotContain("private", string.Join("\n", fixture.Preferences.Values.Values));
+    }
+
+    [Theory]
+    [InlineData("ifreedom.su")]
+    [InlineData("boovell.ru")]
+    public async Task WordPressCaptureFromDifferentSiteIsNeverSentOrSaved(string host)
+    {
+        SupportedSites.Configure([]);
+        var fixture = new Fixture("<body class='logged-in'></body>");
+        fixture.Browser.Session = BrowserSnapshot("https://different.example", "wordpress_logged_in_fixture=private-cookie");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync(host, null));
+        Assert.Equal(0, fixture.Handler.Calls);
+        Assert.Empty(await fixture.Store.GetAccountsAsync(host));
+    }
+
+    private static string BrowserSnapshot(string origin, string cookie = "session=private-cookie") => new BrowserSiteSession
     {
         SiteOrigin = origin,
-        Scopes = [new() { Origin = origin, Cookie = "session=private-cookie" }]
+        Scopes = [new() { Origin = origin, Cookie = cookie }]
     }.Serialize();
 
     [Fact]
@@ -206,6 +287,8 @@ public sealed class AccountAuthServiceTests
     [InlineData("boosty.to", 1)]
     [InlineData("stroki.mts.ru", 1)]
     [InlineData("ranobelib.me", 1)]
+    [InlineData("ifreedom.su", 1)]
+    [InlineData("boovell.ru", 1)]
     public async Task BodyTimeoutAfterHeadersDoesNotSaveAccountAndReleasesBusyState(string host, int stalledRequest)
     {
         var fixture = new Fixture("{}");
@@ -319,6 +402,7 @@ public sealed class AccountAuthServiceTests
 
     private static string SessionFor(string host) => host switch
     {
+        "ifreedom.su" or "boovell.ru" => BrowserSnapshot($"https://{host}", "wordpress_logged_in_fixture=private-cookie"),
         "boosty.to" => Uri.EscapeDataString("{\"accessToken\":\"private-token\"}"),
         "books.yandex.ru" => "Session_id=private-cookie",
         _ => "private-token"
@@ -368,19 +452,26 @@ public sealed class AccountAuthServiceTests
     private sealed class Handler(string response) : HttpMessageHandler
     {
         public string Url, Sid, Cookies, StrokiToken, Authorization, SiteId;
+        public string SetCookie;
         public HttpStatusCode Status = HttpStatusCode.OK;
         public Func<int, HttpContent> ContentFactory;
         public int Calls;
+        public HttpMethod Method;
+        public bool NoCache;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++;
+            Method = request.Method;
+            NoCache = request.Headers.CacheControl?.NoCache == true && request.Headers.CacheControl.NoStore;
             Url = request.RequestUri.AbsoluteUri;
             Authorization = request.Headers.Authorization?.ToString();
             SiteId = request.Headers.TryGetValues("Site-Id", out var site) ? site.Single() : null;
             Sid = request.Headers.TryGetValues("Session-Id", out var sid) ? sid.Single() : null;
             Cookies = request.Headers.TryGetValues("Cookie", out var cookies) ? cookies.Single() : null;
             StrokiToken = request.Headers.TryGetValues("access-token", out var token) ? token.Single() : null;
-            return Task.FromResult(new HttpResponseMessage(Status) { Content = ContentFactory?.Invoke(Calls) ?? new StringContent(response) });
+            var result = new HttpResponseMessage(Status) { Content = ContentFactory?.Invoke(Calls) ?? new StringContent(response) };
+            if (SetCookie != null) result.Headers.TryAddWithoutValidation("Set-Cookie", SetCookie);
+            return Task.FromResult(result);
         }
     }
 

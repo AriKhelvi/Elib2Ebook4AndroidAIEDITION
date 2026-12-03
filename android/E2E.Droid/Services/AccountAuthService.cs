@@ -4,6 +4,7 @@ using Elib2Ebook.ExternalServices.Boosty;
 using Elib2Ebook.ExternalServices.StrokiMts;
 using System.Text.Json;
 using Elib2Ebook.DomainServices.Configs;
+using Elib2Ebook.DomainServices.Getters;
 
 namespace E2E.Droid.Services;
 
@@ -65,9 +66,20 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                     throw new InvalidOperationException("Добавьте браузерный сеанс отдельной записью: сайт не подтвердил владельца прежнего входа.");
                 var site = GetSite(host);
                 var origin = new UriBuilder(site.Url) { Scheme = "https", Port = -1, Path = "/", Query = "", Fragment = "" }.Uri;
-                var captured = await browser.CaptureSessionAsync(new($"Вход в {site.Name}", origin, BrowserSessionSource.Universal), ct);
+                var loginPath = host switch { "ifreedom.su" => "/auth/", "boovell.ru" => "/login/", _ => null };
+                var captured = await browser.CaptureSessionAsync(new($"Вход в {site.Name}",
+                    loginPath == null ? origin : new Uri(origin, loginPath), BrowserSessionSource.Universal), ct);
                 ct.ThrowIfCancellationRequested();
                 var snapshot = BrowserSiteSession.FromSiteAuthSession(new(BrowserSiteSession.Kind, captured, host));
+                if (loginPath != null)
+                {
+                    using var sessionClient = CreateValidationClient();
+                    validationBudget = StartValidationBudget(sessionClient, ct);
+                    snapshot = await WordPressAuthorization.ValidateBrowserSessionAsync(sessionClient, snapshot, origin,
+                        loginPath, validationBudget.Token);
+                    validationBudget.Token.ThrowIfCancellationRequested();
+                    validationBudget.CancelAfter(Timeout.InfiniteTimeSpan);
+                }
                 // Наличие cookies не доказывает вход в личный аккаунт. Без Subject каждый захват — отдельная запись.
                 var sessionName = string.IsNullOrWhiteSpace(name) ? $"Сеанс {(await accounts.GetAccountsAsync(host)).Count + 1}" : name;
                 ct.ThrowIfCancellationRequested();
@@ -75,8 +87,7 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                     sessionName)
                     ?? throw new InvalidOperationException("Не удалось сохранить сеанс. Повторите после разблокировки устройства.");
             }
-            using var client = clientFactory?.Invoke() ?? new HttpClient(new HttpClientHandler
-                { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(45) };
+            using var client = CreateValidationClient();
             string token, kind, subject, profileName = null;
             if (LibSocialOAuth.Supports(host))
             {
@@ -154,6 +165,9 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
         }
         finally { validationBudget?.Dispose(); Interlocked.Exchange(ref _busy, 0); }
     }
+
+    private HttpClient CreateValidationClient() => clientFactory?.Invoke() ?? new HttpClient(new HttpClientHandler
+        { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(45) };
 
     private static CancellationTokenSource StartValidationBudget(HttpClient client, CancellationToken ct)
     {

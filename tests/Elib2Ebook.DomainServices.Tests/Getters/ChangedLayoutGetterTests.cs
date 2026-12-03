@@ -59,7 +59,7 @@ public class ChangedLayoutGetterTests
                 ? "<div class='book-info'><h1>Книга</h1></div><div class='chapterlinks'><div class='chapterinfo'><a href='/chapter/3'>Третья</a></div><div class='chapterinfo notload'><a href='/podpiska/'>Вторая</a></div><div class='chapterinfo'><a href='/chapter/1'>Первая</a></div></div>"
                 : "<div class='chapter-content'><p>Текст третьей.</p><div class='pc-adv'>Реклама</div><h2>Внутренний подзаголовок</h2></div>");
         });
-        using var config = AfAuditSupport.Config(handler, new Options { Start = 2, End = 3, NoImage = true }, logger);
+        using var config = AfAuditSupport.Config(handler, new Options { Start = 3, End = 3, NoImage = true }, logger);
         using var getter = new FreedomGetter(config);
         using var book = await getter.Get(new Uri("https://ifreedom.su/ranobe/test/"));
         var chapter = Assert.Single(book.Chapters);
@@ -67,7 +67,7 @@ public class ChangedLayoutGetterTests
         Assert.Contains("Внутренний подзаголовок", chapter.Content);
         Assert.DoesNotContain("Реклама", chapter.Content);
         Assert.Equal(["/ranobe/test/", "/chapter/3"], paths);
-        Assert.Contains("подписки", Assert.Single(logger.Warnings));
+        Assert.Empty(logger.Warnings);
     }
 
     [Fact]
@@ -89,7 +89,7 @@ public class ChangedLayoutGetterTests
         using var config = AfAuditSupport.Config(handler);
         using var getter = new FreedomGetter(config);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(new Uri("https://ifreedom.su/ranobe/test/")));
-        Assert.Contains("нет доступного текста", error.Message);
+        Assert.Contains("требующие подписки", error.Message);
         Assert.Equal(1, handler.Calls);
     }
 
