@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -90,24 +91,55 @@ public static class LibSocialOAuth
 
     private static string Base64Url(byte[] value) => Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    /// <summary>Контракт /auth/me подтверждён официальным common-DzPzQWaG.js: профиль, а не публичная карточка.</summary>
+    /// <summary>Контракт /auth/me подтверждён официальным фронтендом LibSocial: профиль, а не публичная карточка.</summary>
     public static async Task<string> ValidateProfileAsync(HttpClient client, string host, string token, CancellationToken ct)
     {
         if (!Supports(host) || string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl))
             throw new InvalidOperationException("Не найден сеанс LibSocial для этого сайта.");
-        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.cdnlibs.org/api/auth/me");
+        var endpoint = new Uri("https://api.cdnlibs.org/api/auth/me");
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.Add("Site-Id", host switch { "ranobelib.me" => "3", "hentailib.me" => "4", "v2.slashlib.me" => "2", _ => "1" });
+        // Без Referer защита возвращает 403, а без JSON Accept отказ во входе может перенаправить на публичный каталог.
+        request.Headers.Referrer = new Uri($"https://{host}/");
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (response.StatusCode == HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Сайт не разрешил приложению проверить профиль LibSocial (HTTP 403). Вход в браузере при этом может работать. Попробуйте повторить проверку позже.");
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"LibSocial не подтвердил профиль (HTTP {(int)response.StatusCode}). Завершите вход на сайте и повторите попытку.");
+        if (response.RequestMessage?.RequestUri is not { } finalUri || finalUri != endpoint
+            || !string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("LibSocial вернул другую страницу вместо личного профиля. Повторите проверку входа позже.");
         await response.Content.LoadIntoBufferAsync(1024 * 1024, ct);
-        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-        var profile = json.RootElement;
-        if (profile.ValueKind == JsonValueKind.Object && profile.TryGetProperty("data", out var data)) profile = data;
-        if (profile.ValueKind != JsonValueKind.Object || !profile.TryGetProperty("id", out var id)
-            || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) || number <= 0)
-            throw new InvalidOperationException("LibSocial не подтвердил личный профиль. Войдите на сайте заново.");
-        return number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        const string unconfirmedProfile = "LibSocial не подтвердил личный профиль. Войдите на сайте заново.";
+        try
+        {
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            var profile = json.RootElement;
+            if (HasProfileError(profile)) throw new InvalidOperationException(unconfirmedProfile);
+            if (profile.ValueKind == JsonValueKind.Object && profile.TryGetProperty("data", out var data)) profile = data;
+            if (HasProfileError(profile) || profile.ValueKind != JsonValueKind.Object || !profile.TryGetProperty("id", out var id)
+                || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) || number <= 0)
+                throw new InvalidOperationException(unconfirmedProfile);
+            return number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException(unconfirmedProfile);
+        }
     }
+
+    private static bool HasProfileError(JsonElement value) => value.ValueKind == JsonValueKind.Object
+        && (HasErrorValue(value, "error") || HasErrorValue(value, "errors")
+            || value.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False);
+
+    private static bool HasErrorValue(JsonElement value, string name) => value.TryGetProperty(name, out var error)
+        && error.ValueKind switch
+        {
+            JsonValueKind.Null or JsonValueKind.Undefined or JsonValueKind.False => false,
+            JsonValueKind.String => !string.IsNullOrEmpty(error.GetString()),
+            JsonValueKind.Array => error.GetArrayLength() > 0,
+            _ => true
+        };
 }

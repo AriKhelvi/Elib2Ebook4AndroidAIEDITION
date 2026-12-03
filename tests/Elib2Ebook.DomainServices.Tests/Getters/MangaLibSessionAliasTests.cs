@@ -25,13 +25,39 @@ public sealed class MangaLibSessionAliasTests
             Assert.Equal("Bearer", request.Headers.Authorization.Scheme);
             Assert.Equal("private-token", request.Headers.Authorization.Parameter);
             Assert.Equal("1", Assert.Single(request.Headers.GetValues("Site-Id")));
-            return AfAuditSupport.Json(new { data = new { id = 42 } });
+            Assert.Equal(target, request.Headers.Referrer);
+            Assert.Equal("application/json", Assert.Single(request.Headers.Accept).MediaType);
+            return new(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"data\":{\"id\":42}}", System.Text.Encoding.UTF8, "application/json")
+            };
         });
         using var config = AfAuditSupport.Config(handler, new Options { SiteSession = session });
         using MangaLibGetter getter = orgGetter ? new MangaLibOrgGetter(config) : new MangaLibGetter(config);
+        await getter.Init();
         await getter.Authorize();
         Assert.Equal(1, handler.Calls);
         Assert.Equal("private-token", config.Client.DefaultRequestHeaders.Authorization.Parameter);
+        Assert.Equal(target, config.Client.DefaultRequestHeaders.Referrer);
+        Assert.Contains(config.Client.DefaultRequestHeaders.Accept, value => value.MediaType == "text/html");
+    }
+
+    [Theory]
+    [InlineData(401, "{\"message\":\"Вы не авторизованы\"}")]
+    [InlineData(403, "<html>Access denied</html>")]
+    [InlineData(200, "{\"data\":[{\"id\":42,\"title\":\"Public book\"}]}")]
+    public async Task UnconfirmedSessionNeverBecomesDefaultAuthorization(int status, string body)
+    {
+        var handler = new AfAuditSupport.Handler(_ => new((System.Net.HttpStatusCode)status)
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, status == 403 ? "text/html" : "application/json")
+        });
+        using var config = AfAuditSupport.Config(handler, new Options { SiteSession = new("libsocial", "private-token", "mangalib.me") });
+        using var getter = new MangaLibGetter(config);
+        await getter.Init();
+        await Assert.ThrowsAsync<InvalidOperationException>(getter.Authorize);
+        Assert.Equal(1, handler.Calls);
+        Assert.Null(config.Client.DefaultRequestHeaders.Authorization);
     }
 
     [Theory]
