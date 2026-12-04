@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Authentication;
 using System.Text;
 using System.Text.Json;
 using Elib2Ebook.DomainServices.Misc;
@@ -14,6 +15,15 @@ public static class HttpClientExtensions
     private static TimeSpan GetTimeout(TimeSpan errorTimeout)
     {
         return errorTimeout == TimeSpan.Zero ? DefaultTimeout : errorTimeout;
+    }
+
+    private static bool IsTlsAuthenticationFailure(Exception error)
+    {
+        // Несовпадение имени/цепочки сертификата не исправится повтором того же
+        // запроса. Проверяем тип, а не локализованный текст; обычные I/O-сбои остаются повторяемыми.
+        for (var current = error; current != null; current = current.InnerException)
+            if (current is AuthenticationException) return true;
+        return false;
     }
 
     private static TimeSpan? GetRetryDelay(HttpClient client, HttpResponseMessage response, TimeSpan errorTimeout)
@@ -65,6 +75,7 @@ public static class HttpClientExtensions
             catch (OperationCanceledException) { throw; }
             catch (ObjectDisposedException) { throw; }
             catch (HttpRequestException ex) when (ex.StatusCode.HasValue && (int)ex.StatusCode.Value is >= 400 and < 500) { throw; }
+            catch (Exception ex) when (IsTlsAuthenticationFailure(ex)) { throw; }
             catch (Exception ex)
             {
                 lastEx = ex;
@@ -121,6 +132,7 @@ public static class HttpClientExtensions
             catch (OperationCanceledException) { throw; }
             catch (ObjectDisposedException) { throw; }
             catch (HttpRequestException ex) when (ex.StatusCode.HasValue && (int)ex.StatusCode.Value is >= 400 and < 500) { throw; }
+            catch (Exception ex) when (IsTlsAuthenticationFailure(ex)) { throw; }
             catch (Exception ex)
             {
                 lastEx = ex;
@@ -173,6 +185,7 @@ public static class HttpClientExtensions
             catch (OperationCanceledException) { throw; }
             catch (ObjectDisposedException) { throw; }
             catch (HttpRequestException ex) when (ex.StatusCode.HasValue && (int)ex.StatusCode.Value is >= 400 and < 500) { throw; }
+            catch (Exception ex) when (IsTlsAuthenticationFailure(ex)) { throw; }
             catch (Exception ex)
             {
                 lastEx = ex;
