@@ -31,6 +31,9 @@ public class Book : IDisposable
     /// </summary>
     public string Annotation { get; set; }
 
+    /// <summary>Жанры, явно указанные источником. Метки и фэндомы сюда не подставляются.</summary>
+    public IEnumerable<string> Genres { get; set; } = [];
+
     /// <summary>
     /// Обложка
     /// </summary>

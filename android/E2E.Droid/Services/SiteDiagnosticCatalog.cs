@@ -16,7 +16,7 @@ public sealed record SiteDiagnosticCase(
 /// </summary>
 public static class SiteDiagnosticCatalog
 {
-    public const string Version = "2026-11-29.1";
+    public const string Version = "2026-12-05.1";
     private const string NoExample = "Подтверждённый адрес отдельной книги пока не найден; проверка скачивания пропущена.";
     private const string WholeBook = "Загрузчик может получить файл или текст всей книги до выделения первой главы; действует общий таймаут случая.";
     private const string TokenRequired = "Загрузчик требует личный token ещё до получения книги; этот сценарий запускается без входа.";
@@ -41,6 +41,8 @@ public static class SiteDiagnosticCatalog
         Sample("desu.me", "https://desu.uno/manga/one-piece.12/", ImagesOnly, "Найденный пример находится на другом домене desu.uno; текущий загрузчик его не распознаёт.", images: true),
         Sample("dreame.com", "https://www.dreame.com/story/2647351552-the-mc-president-s-forsaken-wife"),
         Sample("fanficus.com", "https://fanficus.com/post/6772443a9fb7520015fc4c18"),
+        Sample("topotoon.ru", "https://www.topotoon.ru/comics/volk-alberto-besplatnye-komiksy-142533/", ImagesOnly + " Бесплатные выпуски веб-версии; подписные защищённые комиксы не поддерживаются.", images: true),
+        Sample("fanfics.me", "https://fanfics.me/fic241539", "Публичные главы HTML-ридера; сноски и иллюстрации дополнительно проверяются локальными регрессиями."),
         Missing("fb2.top", "При поиске 12 ноября каталог не ответил; адреса из синтетических тестов не используются."),
         Sample("ladylib.top", "https://ladylib.top/ty-ne-skazala-o-syne-877318"),
         Sample("ficbook.net", "https://ficbook.net/readfic/019ca9ba-8b70-77ce-80bf-6f88083d9b1a", "Сайт может потребовать вход, подтверждение возраста или проверку браузера."),

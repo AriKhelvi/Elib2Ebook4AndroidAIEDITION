@@ -11,6 +11,36 @@ public class LitnetSeriesTests
 {
     private static readonly Uri BookUrl = new("https://litnet.com/ru/book/test-b123");
 
+    [Fact]
+    public async Task ObservedBookGenreUsesExistingSeriesPageWithoutExtraRequests()
+    {
+        var requests = new List<Uri>();
+        const string html = "<script type='application/ld+json'>{\"@type\":\"Book\",\"url\":\"https://litnet.com/ru/book/test-b123\","
+            + "\"genre\":\"Любовная фантастика, Любовная фантастика\"}</script>";
+        using var getter = Create(html, 0, new WarningLogger(), onRequest: requests.Add);
+        using var preview = await getter.GetPreview(BookUrl);
+        Assert.Empty(preview.Genres);
+        using var book = await getter.Get(BookUrl);
+        Assert.Equal(["Любовная фантастика"], book.Genres);
+        Assert.Equal(2, requests.Count);
+        using var repeated = await getter.Get(BookUrl);
+        Assert.Equal(book.Genres, repeated.Genres);
+        Assert.Equal(2, requests.Count);
+    }
+
+    [Theory]
+    [InlineData("{bad json}")]
+    [InlineData("{\"@type\":\"Book\",\"url\":\"https://litnet.com/ru/book/other-b456\",\"genre\":\"Фэнтези\"}")]
+    [InlineData("{\"@type\":\"Book\",\"url\":\"https://litnet.com/ru/book/test-b123\",\"genre\":{\"name\":\"Фэнтези\"}}")]
+    [InlineData("{\"@type\":\"Book\",\"url\":\"https://litnet.com/ru/book/test-b123\",\"keywords\":\"Фэнтези\"}")]
+    public async Task MalformedMetadataRecommendationsAndTagsDoNotBecomeBookGenres(string json)
+    {
+        using var getter = Create("<script type='application/ld+json'>" + json + "</script>", 0, new WarningLogger());
+        using var book = await getter.Get(BookUrl);
+        Assert.Empty(book.Genres);
+        Assert.Equal("Книга", book.Title);
+    }
+
     [Theory]
     [InlineData(1, "1")]
     [InlineData(0, "")]
@@ -163,18 +193,19 @@ public class LitnetSeriesTests
     }
 
     private static LitnetGetter Create(string html, int priority, ILogger log,
-        HttpStatusCode pageStatus = HttpStatusCode.OK, HttpStatusCode apiStatus = HttpStatusCode.OK)
+        HttpStatusCode pageStatus = HttpStatusCode.OK, HttpStatusCode apiStatus = HttpStatusCode.OK, Action<Uri> onRequest = null)
     {
         var options = new Options { NoChapters = true, NoImage = true };
-        var handler = new Handler(html, priority, pageStatus, apiStatus);
+        var handler = new Handler(html, priority, pageStatus, apiStatus, onRequest);
         return new LitnetGetter(new BookGetterConfig(options, new HttpClient(handler), new CookieContainer(),
             TempFolderFactory.Create(null), log));
     }
 
-    private sealed class Handler(string html, int priority, HttpStatusCode pageStatus, HttpStatusCode apiStatus) : HttpMessageHandler
+    private sealed class Handler(string html, int priority, HttpStatusCode pageStatus, HttpStatusCode apiStatus, Action<Uri> onRequest) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            onRequest?.Invoke(request.RequestUri);
             var api = request.RequestUri!.AbsolutePath.StartsWith("/v1/");
             var content = api ? JsonSerializer.Serialize(new
             {

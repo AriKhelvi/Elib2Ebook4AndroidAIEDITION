@@ -226,7 +226,7 @@ public sealed class OptionalImageTimeoutTests
         using var config = Config(handler, logger);
         using var getter = new ImageGetter(config);
 
-        var error = await Assert.ThrowsAsync<HttpRequestException>(async () => await getter.Image(ImageUrl).WaitAsync(TestDeadline));
+        var error = await Assert.ThrowsAsync<SiteRequestLimitException>(async () => await getter.Image(ImageUrl).WaitAsync(TestDeadline));
 
         Assert.Equal(HttpStatusCode.TooManyRequests, error.StatusCode);
         Assert.Equal(1, handler.Calls);
@@ -274,13 +274,14 @@ public sealed class OptionalImageTimeoutTests
     {
         var clock = TimeSpan.Zero;
         TimeSpan? waited = null;
-        var pacer = new RequestPacer(() => TimeSpan.FromMinutes(2), () => clock, async (delay, ct) =>
+        async Task Wait(TimeSpan delay, CancellationToken ct)
         {
             waited = delay;
             // Реальная очередь длиннее тестового сетевого лимита, но вместо двух минут ждём 250 мс.
             await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
             clock += delay;
-        });
+        }
+        var pacer = new RequestPacer(() => TimeSpan.FromMinutes(2), () => clock, Wait, new SiteRequestPolicy(() => clock, Wait));
         var handler = new Handler((_, _) => Task.FromResult(ImageResponse()));
         var logger = new CaptureLogger();
         using var config = Config(handler, logger, pacer);
@@ -350,7 +351,7 @@ public sealed class OptionalImageTimeoutTests
         TimeSpan? clientTimeout = null)
     {
         var options = new Options { DelayMode = 1 };
-        var client = new HttpClient(new RequestPolicyHandler(pacer ?? new RequestPacer(options), logger, handler))
+        var client = new HttpClient(new RequestPolicyHandler(pacer ?? new RequestPacer(options, new SiteRequestPolicy()), logger, handler))
         {
             Timeout = clientTimeout ?? TimeSpan.FromSeconds(4)
         };

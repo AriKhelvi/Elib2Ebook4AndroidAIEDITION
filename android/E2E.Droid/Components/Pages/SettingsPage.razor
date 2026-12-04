@@ -219,7 +219,7 @@
         <div class="card card-body">
             <div class="slider-field">
                 <div class="slider-heading">
-                    <label for="timeout-mode">Таймаут ожидания</label>
+                    <label for="timeout-mode">Соединение и ответ сайта</label>
                     <span aria-hidden="true">@TimeoutLabel</span>
                 </div>
                 <div class="slider-control" style="--slider-progress: @SliderProgress(_timeoutMode)">
@@ -235,7 +235,7 @@
                            @bind="_timeoutMode" @bind:event="oninput" @bind:after="SaveTimeoutMode" />
                 </div>
                 <p id="timeout-description" class="supporting-text flush" aria-live="polite">@TimeoutDescription</p>
-                <p id="timeout-purpose" class="supporting-text flush">Сколько ждать ответ на один сетевой запрос. Пауза между запросами задаётся отдельно ниже.</p>
+                <p id="timeout-purpose" class="supporting-text flush">Сколько ждать соединение и начало ответа. Пауза между запросами в это время не входит.</p>
             </div>
             @if (_timeoutMode == 4)
             {
@@ -245,6 +245,13 @@
                            @bind="_customTimeout" @bind:after="SaveCustomTimeout" />
                 </div>
             }
+
+            <div class="text-field">
+                <label class="text-field-label" for="read-idle-timeout">Простой скачивания, сек (5–3600)</label>
+                <input id="read-idle-timeout" class="text-field-input" type="number" inputmode="numeric" min="5" max="3600" step="1"
+                       @bind="_readIdleTimeout" @bind:after="SaveReadIdleTimeout" />
+            </div>
+            <p class="supporting-text">Сколько ждать следующую порцию данных. Пока сайт передаёт данные, большая книга или аудиокнига может скачиваться дольше.</p>
 
             <hr class="divider" />
             <div class="slider-field">
@@ -514,6 +521,7 @@
     private string _pattern;
     private int _timeoutMode;
     private int _customTimeout;
+    private int _readIdleTimeout;
     private int _delayMode;
     private double _customDelay;
     private static string SliderProgress(int position) =>
@@ -552,6 +560,7 @@
         _pattern = Settings.BookNamePattern;
         _timeoutMode = Settings.TimeoutMode;
         _customTimeout = Settings.CustomTimeoutSeconds;
+        _readIdleTimeout = Settings.ReadIdleTimeoutSeconds;
         _delayMode = Settings.DelayMode;
         _customDelay = Settings.CustomDelaySeconds;
         ParseProxy(Settings.Proxy);
@@ -641,17 +650,25 @@
         SavePattern();
     }
 
+    private void SaveReadIdleTimeout()
+    {
+        Settings.ReadIdleTimeoutSeconds = _readIdleTimeout;
+        _readIdleTimeout = Settings.ReadIdleTimeoutSeconds;
+    }
+
     private void SaveTimeoutMode()
     {
         Settings.TimeoutMode = _timeoutMode;
         _timeoutMode = Settings.TimeoutMode;
         _customTimeout = Settings.CustomTimeoutSeconds;
+        _readIdleTimeout = Settings.ReadIdleTimeoutSeconds;
     }
 
     private void SaveCustomTimeout()
     {
         Settings.CustomTimeoutSeconds = _customTimeout;
         _customTimeout = Settings.CustomTimeoutSeconds;
+        _readIdleTimeout = Settings.ReadIdleTimeoutSeconds;
     }
 
     private void SaveDelay()

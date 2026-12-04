@@ -235,7 +235,7 @@ public class NetworkDiagnosticsTests
     }
 
     private static HttpClient Client(ILogger log, HttpMessageHandler handler)
-        => new(new RequestPolicyHandler(new RequestPacer(new Options { DelayMode = 1 }), log, handler));
+        => new(new RequestPolicyHandler(new RequestPacer(new Options { DelayMode = 1 }, new SiteRequestPolicy()), log, handler));
 
     private sealed class Capture : ILogger
     {

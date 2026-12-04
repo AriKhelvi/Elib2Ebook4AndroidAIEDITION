@@ -25,6 +25,8 @@ public sealed class FormatSupportTests
     [InlineData("https://v1.manga.ovh/content/v-temnote")]
     [InlineData("https://readmanga.live/example")]
     [InlineData("https://remanga.org/manga/rma-new-student-at-the-academy-is-a-hidden-disciple-of-the-legendary-school/main")]
+    [InlineData("https://www.topotoon.ru/comics/volk-alberto-besplatnye-komiksy-142533/")]
+    [InlineData("https://topotoon.ru/comics/example-123/episode/1/")]
     [InlineData("https://books.yandex.ru/comicbooks/oF30TijM")]
     [InlineData("https://www.books.yandex.ru/COMICBOOKS/oF30TijM?from=library#page")]
     public void ComicUrlsAlwaysSelectOnlyCbz(string url)
@@ -38,6 +40,7 @@ public sealed class FormatSupportTests
     [InlineData("https://ranobelib.me/ru/29609--mikkakan-no-koufuku")]
     [InlineData("https://renovels.org/novel/novel-fffclass-trashero/main")]
     [InlineData("https://novel.ovh/content/example")]
+    [InlineData("https://www.topotoon.ru/novels/example-123/")]
     [InlineData("https://books.yandex.ru/books/Xk1d5Skg")]
     [InlineData("https://books.yandex.ru/books/comicbooks")]
     [InlineData("https://books.yandex.ru/comicbookshelf/example")]

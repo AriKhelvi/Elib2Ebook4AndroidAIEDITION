@@ -134,6 +134,34 @@ internal sealed class BrowserSessionState
         lock (_gate) return _cookies.TryGetValue(origin, out var jar) ? jar.GetCookies(uri)[name]?.Value : null;
     }
 
+    internal IReadOnlyList<Cookie> GetChallengeCookies(Uri originUri)
+    {
+        var origin = originUri.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+        lock (_gate)
+        {
+            if (!_allowCredentials || origin != _session.SiteOrigin || !_cookies.TryGetValue(origin, out var jar))
+                throw new InvalidOperationException("Ручная проверка не может заменить выбранный браузерный вход.");
+            var cookies = BrowserChallengeCookies.Snapshot(jar, originUri).ToList();
+            if (_loaderCookies != null)
+                cookies.AddRange(BrowserChallengeCookies.Snapshot(_loaderCookies, originUri)
+                    .Where(cookie => !_browserCookieNames[origin].Contains(cookie.Name)));
+            return cookies;
+        }
+    }
+
+    internal void ApplyChallengeCookies(Uri originUri, IReadOnlyList<Cookie> cookies)
+    {
+        var origin = originUri.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+        var replacement = BrowserChallengeCookies.ValidateAndCopy(originUri, cookies);
+        lock (_gate)
+        {
+            if (!_allowCredentials || origin != _session.SiteOrigin || !_cookies.ContainsKey(origin))
+                throw new InvalidOperationException("Ручная проверка не может заменить выбранный браузерный вход.");
+            _cookies[origin] = replacement;
+            foreach (Cookie cookie in replacement.GetAllCookies()) _browserCookieNames[origin].Add(cookie.Name);
+        }
+    }
+
     internal void SetHeader(Uri uri, string name, string value)
     {
         if (!_allowCredentials || uri is not { Scheme: "https", IsDefaultPort: true } || uri.UserInfo.Length != 0

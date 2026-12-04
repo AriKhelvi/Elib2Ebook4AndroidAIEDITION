@@ -76,6 +76,8 @@ https://eznovels.com/
 https://fanficus.com/
 https://fb2.top/
 https://ficbook.net/
+https://fanfics.me/
+https://www.topotoon.ru/
 https://fictionbook.ru/
 https://freedlit.space/
 https://hentailib.me/

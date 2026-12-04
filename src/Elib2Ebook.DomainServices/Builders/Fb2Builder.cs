@@ -590,12 +590,15 @@ public class Fb2Builder : BuilderBase
         _noteTargets.Clear();
         _noteNumber = 0;
 
-        // Модель книги пока не содержит жанр, но FB2 требует хотя бы один.
-        _titleInfo.Add(new XElement(_ns + "genre", "unrecognised"));
+        var genres = BookGenres.Normalize(book.Genres);
+        foreach (var genre in BookGenres.Fb2Codes(genres))
+            _titleInfo.Add(new XElement(_ns + "genre", genre));
         AddAuthor(book.Author);
         AddCoAuthors(book.CoAuthors);
         WithTitle(book.Title);
         WithAnnotation(book.Annotation);
+        // Названия источника сохраняются и при успешном переводе в код FB2.
+        if (genres.Length > 0) _titleInfo.Add(new XElement(_ns + "keywords", string.Join(", ", genres)));
         WithCover(book.Cover);
         WithLang(book.Lang);
         WithSeria(book.Seria);

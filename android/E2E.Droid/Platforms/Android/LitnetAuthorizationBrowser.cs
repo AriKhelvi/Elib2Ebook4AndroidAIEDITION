@@ -24,7 +24,11 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
     {
         if (Interlocked.CompareExchange(ref _open, 1, 0) != 0)
             throw new InvalidOperationException("Окно входа уже открыто. Завершите или отмените текущий вход.");
-        try { return await OpenWindowAsync(request, capture, ct); }
+        try
+        {
+            using var browserLease = BrowserInteractionGate.Enter();
+            return await OpenWindowAsync(request, capture, ct);
+        }
         finally { Interlocked.Exchange(ref _open, 0); }
     }
 

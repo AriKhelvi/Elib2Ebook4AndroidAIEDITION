@@ -178,7 +178,7 @@ public sealed class LitresAnonymousDownloadTests
         using var getter = new LitresGetter(config);
         await getter.Authorize();
 
-        var error = await Assert.ThrowsAsync<HttpRequestException>(() => getter.Get(BookUrl));
+        var error = await Assert.ThrowsAnyAsync<HttpRequestException>(() => getter.Get(BookUrl));
 
         Assert.Equal((HttpStatusCode)status, error.StatusCode);
         Assert.Equal("/pages/download_book_j", Assert.Single(routes));
@@ -483,7 +483,7 @@ public sealed class LitresAnonymousDownloadTests
     private static Options Credentials() => new() { Login = "reader@example.test", Password = "test-password", AuthCachePath = "" };
 
     private static BookGetterConfig ConfigWithRequestPolicy(HttpMessageHandler handler, Options options, AfAuditSupport.AuditLogger logger)
-        => AfAuditSupport.Config(new RequestPolicyHandler(new RequestPacer(() => TimeSpan.Zero), logger, handler), options, logger);
+        => AfAuditSupport.Config(new RequestPolicyHandler(new RequestPacer(() => TimeSpan.Zero, sitePolicy: new SiteRequestPolicy()), logger, handler), options, logger);
 
     private static HttpResponseMessage Login() => AfAuditSupport.Json(new { payload = new { data = new { sid = SyntheticSession } } });
     private static HttpResponseMessage Profile() => AfAuditSupport.Json(new { payload = new { data = new { } } });

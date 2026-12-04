@@ -56,6 +56,9 @@ public static class FormatSupport
         uri = SiteMirrorRegistry.Shared.Canonicalize(uri);
         var host = uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host[4..] : uri.Host;
         return ComicHosts.Contains(host) ||
+            (host.Equals("topotoon.ru", StringComparison.OrdinalIgnoreCase) &&
+             string.Equals(uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(),
+                 "comics", StringComparison.OrdinalIgnoreCase)) ||
             (host.Equals("books.yandex.ru", StringComparison.OrdinalIgnoreCase) &&
              string.Equals(uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(),
                  "comicbooks", StringComparison.OrdinalIgnoreCase));

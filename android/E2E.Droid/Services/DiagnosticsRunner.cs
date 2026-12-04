@@ -39,7 +39,7 @@ public sealed class DiagnosticsRunner(
 {
     /// <summary>Открытый пример для пробного скачивания; доступность сайта проверяется при каждом запуске.</summary>
     public const string DefaultTestUrl = "https://tl.rulate.ru/book/273770";
-    public const string ScenarioVersion = "2026-11-29.1";
+    public const string ScenarioVersion = "2026-12-05.1";
 
     private const int TestChapters = 2;
     private const int MaxLines = 6000;
@@ -64,6 +64,8 @@ public sealed class DiagnosticsRunner(
     private IReadOnlyList<SiteDiagnosticCase> _allSiteCases = [];
     private SiteRateLimitScope _rateLimits = new();
     private CancellationTokenSource _cts;
+    private CancellationToken _diagnosticUserToken;
+    private readonly BoundedFileLog _structuredLog = new(Path.Combine(FileSystem.AppDataDirectory, "logs", "diagnostics-events.jsonl"), 4 * 1024 * 1024);
     private FullDiagnosticTrace _fullTrace;
 
     /// <summary>1 — идёт запуск или сценарий (защита от двойного нажатия, как в DownloadManager).</summary>
@@ -157,6 +159,8 @@ public sealed class DiagnosticsRunner(
                 : $"# {(IsAllSitesRun ? "Замечания к проверкам приложения" : "Ошибки, предупреждения и пропуски")} ({problems.Count}):");
             result.AddRange(problems);
             result.AddRange(log.Skip(head.Count));
+            if (!log.Any(line => line.StartsWith("# E2E-REPORT ", StringComparison.Ordinal)))
+                result.AddRange(_structuredLog.Read());
             return result;
 
             static string StripTime(string line) => line.Length > 13 && line[2] == ':' && line[5] == ':' && line[8] == '.' ? line[13..] : line;
@@ -289,6 +293,7 @@ public sealed class DiagnosticsRunner(
                 {
                     new BoundedFileLog(Path.Combine(FileSystem.AppDataDirectory, "logs", "diagnostics-last.log")).Delete();
                     StartupLog.Clear();
+                    _structuredLog.Delete();
                     lock (_log)
                     {
                         _runLog = null;
@@ -323,12 +328,15 @@ public sealed class DiagnosticsRunner(
     public async Task<SavedFile> SaveDownloadLogAsync()
     {
         var lines = Header("журнал скачивания").Concat(downloads.Log)
+            .Concat(downloads.StructuredReport)
             .Concat(StartupLog.FailedLines().Select(l => "# Предыдущий неудачный запуск: " + l));
         return await SaveTextAsync($"E2E-download-log-{DateTime.Now:yyyyMMdd-HHmmss}.txt", lines);
     }
 
     private async Task RunAsync(CancellationToken ct, bool allSites)
     {
+        _diagnosticUserToken = ct;
+        _structuredLog.Reset();
         _rateLimits = new SiteRateLimitScope();
         IsAllSitesRun = allSites;
         _allSiteCases = allSites ? SiteDiagnosticCatalog.Entries : [];
@@ -497,6 +505,28 @@ public sealed class DiagnosticsRunner(
     {
         if (check.Warning) Warn(check.Message);
         else Check(check.Passed, check.Message);
+    }
+
+    private static IReadOnlyList<DiagnosticCheck> CheckProbeOutput(OperationReport report,
+        Func<IReadOnlyList<DiagnosticCheck>> checkOutput, CancellationToken ct)
+    {
+        report.SetStage(DownloadStage.Validation);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            var checks = checkOutput();
+            ct.ThrowIfCancellationRequested();
+            if (checks.Count == 0 || checks.Any(check => !check.Passed && !check.Warning))
+                // Сообщения проверок могут содержать названия/пути. В структурированный итог они не попадают.
+                report.OutputValidationFailed();
+            else report.SetStage(DownloadStage.Completed);
+            return checks;
+        }
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+        {
+            report.Fail(ex, cancelled: true);
+            throw;
+        }
     }
 
     private Task StepEnvironmentAsync(CancellationToken ct)
@@ -851,12 +881,11 @@ public sealed class DiagnosticsRunner(
         {
             Delay = current.Delay, DelayMode = current.DelayMode, CustomDelaySeconds = current.CustomDelaySeconds
         }, 1);
-        var requestTimeout = Math.Clamp(current.Timeout, 1, 60);
-        var budget = Math.Min(requestTimeout, SiteDiagnosticBatch.SiteTimeout.TotalSeconds);
+        var budget = SiteDiagnosticBatch.SiteTimeout.TotalSeconds;
         if (interval.TotalSeconds < budget) return null;
 
-        return $"Задержка между запросами до {interval.TotalSeconds:0.##} с не меньше лимита запроса в диагностике ({budget:0.##} с). " +
-            "Ожидание очереди может исчерпать этот лимит до отправки запроса. В «Настройки → Скачивание → Задержка» поставьте ползунок в положение 2 (стандартная) или выберите меньшую задержку.";
+        return $"Задержка между запросами до {interval.TotalSeconds:0.##} с не меньше общего лимита примера ({budget:0.##} с). " +
+            "В «Настройки → Сеть → Задержка» поставьте ползунок в положение 2 (стандартная) или выберите меньшую задержку для короткой диагностики.";
     }
 
     private static Options CreateSiteProbeOptions(SiteDiagnosticCase item, string work, AppSettings current)
@@ -866,6 +895,8 @@ public sealed class DiagnosticsRunner(
             Start = item.StartChapter, End = item.StartChapter, NoImage = !item.Images, Additional = false, Cover = false,
             Login = null, Password = null, AuthCachePath = "", ChapterCachePath = "", AllowAudioDownload = false,
             Timeout = Math.Clamp(current.Timeout, 1, 60), Delay = current.Delay, DelayMode = current.DelayMode,
+            HeadersTimeoutSeconds = Math.Clamp(current.HeadersTimeoutSeconds, 1, 60),
+            ReadIdleTimeoutSeconds = Math.Clamp(current.ReadIdleTimeoutSeconds, 1, 60),
             CustomDelaySeconds = current.CustomDelaySeconds,
             Proxy = string.IsNullOrWhiteSpace(current.Proxy) ? null : current.Proxy.Trim(),
             BookNamePattern = "diagnostic-probe", SavePath = Path.Combine(work, "out"), TempPath = Path.Combine(work, "tmp")
@@ -874,10 +905,10 @@ public sealed class DiagnosticsRunner(
     private static string GetSiteMinimumDelayProblem(Uri url, double requestTimeout, double operationTimeout)
     {
         var minimum = SiteRequestPolicy.Shared.GetMinimumInterval(url);
-        var budget = Math.Min(requestTimeout, operationTimeout);
+        var budget = operationTimeout;
         if (minimum == TimeSpan.Zero || minimum.TotalSeconds < budget) return null;
-        return $"Обязательная пауза сайта {url.IdnHost} — {minimum.TotalSeconds:0.##} с, лимит запроса/примера — {budget:0.##} с. " +
-            "Ожидание паузы исчерпает лимит до отправки следующего запроса. Увеличьте таймаут запроса; пауза сайта не сокращается. Это ограничение настроек диагностики, а не ошибка загрузчика.";
+        return $"Обязательная пауза сайта {url.IdnHost} — {minimum.TotalSeconds:0.##} с, общий лимит примера — {budget:0.##} с. " +
+            "Пауза не помещается в короткую диагностику. Проверьте обычным скачиванием; пауза сайта не сокращается.";
     }
 
     private async Task<SiteProbeOutcome> RunSiteProbeAsync(SiteDiagnosticCase item, CancellationToken ct)
@@ -902,10 +933,12 @@ public sealed class DiagnosticsRunner(
         var minimumInterval = Math.Max(siteMinimum, RequestPacer.GetInterval(options, 0).TotalSeconds);
         var maximumInterval = Math.Max(siteMinimum, RequestPacer.GetInterval(options, 1).TotalSeconds);
         var interval = minimumInterval == maximumInterval ? $"{minimumInterval:0.##}" : $"{minimumInterval:0.##}–{maximumInterval:0.##}";
-        Info($"{item.Id}: таймаут запроса в пробе {options.Timeout} с (настройка приложения {settings.Timeout} с), общий лимит примера {SiteDiagnosticBatch.SiteTimeout.TotalSeconds:0} с; интервал между началами запросов {interval} с (режим {options.DelayMode}, с учётом обязательной паузы сайта). Ожидание очереди запросов также расходует эти лимиты.");
+        Info($"{item.Id}: соединение и заголовки {options.HeadersTimeoutSeconds} с, простой чтения {options.ReadIdleTimeoutSeconds} с, общий лимит примера {SiteDiagnosticBatch.SiteTimeout.TotalSeconds:0} с; интервал {interval} с (режим {options.DelayMode}). Пауза расходует только общий лимит примера.");
         var hadWarnings = false;
         var cleanupFailed = false;
         SiteProbeOutcome outcome;
+        var report = new OperationReport();
+        using var reportScope = report.Activate();
         Action<string> trace = line => Line("  tls | " + line);
         CertificatePolicy.Traced += trace;
         try
@@ -915,19 +948,26 @@ public sealed class DiagnosticsRunner(
                 hadWarnings = true;
                 Line($"[warn] {item.SiteHost}: {message}");
             }, debug: settings.DebugLog ? line => Line("  отладка ядра | " + line) : null, fullTrace: _fullTrace);
-            var result = await BookPipeline.RunAsync(options, logger, null, ct, fullTrace: _fullTrace);
+            var result = await BookPipeline.RunAsync(options, logger, null, ct, fullTrace: _fullTrace, report: report);
             ct.ThrowIfCancellationRequested();
             Info(item.Images
                 ? $"{item.SiteHost}: файлов комикса {result.Files.Count}; проверяю архив и изображения, текстовый счётчик глав не используется"
                 : $"{item.SiteHost}: получено глав {result.Info.Chapters}, файлов {result.Files.Count}; проверяю содержимое");
-            var checks = SiteDiagnosticBatch.CheckOutput(item, result.Info.Chapters, result.Files, ct);
+            var checks = CheckProbeOutput(report,
+                () => SiteDiagnosticBatch.CheckOutput(item, result.Info.Chapters, result.Files, ct), ct);
             foreach (var check in checks)
                 Line($"[{(check.Warning ? "warn" : check.Passed ? "ok" : "FAIL")}] {item.SiteHost}: {check.Message}");
             outcome = SiteDiagnosticBatch.Evaluate(checks, result.Info.Chapters, hadWarnings);
             ct.ThrowIfCancellationRequested();
         }
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+        {
+            if (report.Failure == null) report.Fail(ex, cancelled: true);
+            throw;
+        }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            report.Fail(ex);
             _fullTrace?.Write("diagnostics-probe-exception", ex.ToString());
             Info($"{item.SiteHost}: причина остановки пробы — {ex.GetType().Name}: {LogText.Clean(ex.Message)}");
             throw;
@@ -937,6 +977,8 @@ public sealed class DiagnosticsRunner(
             CertificatePolicy.Traced -= trace;
             TryDelete(work);
             cleanupFailed = Directory.Exists(work);
+            if (ct.IsCancellationRequested && !_diagnosticUserToken.IsCancellationRequested) report.ProbeBudgetExpired();
+            foreach (var entry in report.ExportLines()) _structuredLog.Append(entry);
             Line($"[{(cleanupFailed ? "warn" : "ok")}] {item.SiteHost}: временные файлы {(cleanupFailed ? "не удалось удалить; очистка не завершилась" : "удалены")}");
         }
         return cleanupFailed && outcome.Status == SiteDiagnosticStatus.Ok
@@ -1005,6 +1047,7 @@ public sealed class DiagnosticsRunner(
         {
             Url = [url.ToString()], Format = FormatSupport.ForDownload(text, ["fb2", "epub"]),
             Timeout = settings.Timeout, Delay = settings.Delay, DelayMode = settings.DelayMode,
+            HeadersTimeoutSeconds = settings.HeadersTimeoutSeconds, ReadIdleTimeoutSeconds = settings.ReadIdleTimeoutSeconds,
             CustomDelaySeconds = settings.CustomDelaySeconds,
             Proxy = string.IsNullOrWhiteSpace(settings.Proxy) ? null : settings.Proxy.Trim(),
             Start = start, End = end, NoImage = !comic && !settings.Images, Additional = false, Cover = false, AllowAudioDownload = false,
@@ -1015,41 +1058,51 @@ public sealed class DiagnosticsRunner(
         Action<string> trace = line => Line("  tls | " + line);
         CertificatePolicy.Traced += trace;
         var sw = Stopwatch.StartNew();
+        var report = new OperationReport();
+        using var reportScope = report.Activate();
         try
         {
             var logger = new CallbackLogger(line => Line("  ядро | " + line), message => Warn($"{label}: {message}"),
                 debug: settings.DebugLog ? line => Line("  отладка ядра | " + line) : null, fullTrace: _fullTrace);
             // Необязательное превью отключено: не запрашиваем оглавление и обложку второй раз.
-            var result = await BookPipeline.RunAsync(options, logger, null, limit.Token, fullTrace: _fullTrace);
+            var result = await BookPipeline.RunAsync(options, logger, null, limit.Token, fullTrace: _fullTrace, report: report);
             _cover ??= result.Info.Cover;
-            if (comic)
+            var checks = CheckProbeOutput(report, () =>
             {
-                Info($"{label}: за {sw.Elapsed.TotalSeconds:0.0} с получено файлов {result.Files.Count}; проверяю CBZ и изображения");
-                var item = new SiteDiagnosticCase("download-probe", url.Host, text, null, null, Images: true, StartChapter: start);
-                foreach (var check in SiteDiagnosticBatch.CheckOutput(item, result.Info.Chapters, result.Files, limit.Token)) Report(check);
-            }
-            else
-            {
+                if (comic)
+                {
+                    Info($"{label}: за {sw.Elapsed.TotalSeconds:0.0} с получено файлов {result.Files.Count}; проверяю CBZ и изображения");
+                    var item = new SiteDiagnosticCase("download-probe", url.Host, text, null, null, Images: true, StartChapter: start);
+                    return SiteDiagnosticBatch.CheckOutput(item, result.Info.Chapters, result.Files, limit.Token);
+                }
+                var textChecks = new List<DiagnosticCheck>();
                 Info($"{label}: за {sw.Elapsed.TotalSeconds:0.0} с получено глав {result.Info.Chapters}, последняя «{result.Info.LastChapter}», обложка {result.Info.Cover?.Length ?? 0} байт");
-                Check(result.Info.Chapters > 0, $"{label}: есть непустые главы");
+                textChecks.Add(new(result.Info.Chapters > 0, $"{label}: есть непустые главы"));
                 if (result.Info.Chapters != end - start + 1)
                     Warn($"{label}: запрошено {end - start + 1}, получено {result.Info.Chapters}; возможны короткая книга, закрытые главы или ошибка диапазона — см. журнал ядра");
                 else Ok($"{label}: количество глав соответствует диапазону {start}–{end}");
                 var books = result.Files.Where(f => f.EndsWith(".fb2", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".epub", StringComparison.OrdinalIgnoreCase)).ToList();
-                Check(books.Count == 2 && books.Select(Path.GetExtension).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 2,
-                    $"{label}: созданы оба формата, файлов книги {books.Count}, дополнительных {result.Files.Count - books.Count}");
+                textChecks.Add(new(books.Count == 2 && books.Select(Path.GetExtension).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 2,
+                    $"{label}: созданы оба формата, файлов книги {books.Count}, дополнительных {result.Files.Count - books.Count}"));
                 foreach (var file in books)
                 {
                     limit.Token.ThrowIfCancellationRequested();
                     Info($"{label}: {Path.GetExtension(file)} — {new FileInfo(file).Length} байт");
-                    foreach (var check in DiagnosticBookChecks.CheckFile(file, result.Info.Chapters)) Report(check);
+                    textChecks.AddRange(DiagnosticBookChecks.CheckFile(file, result.Info.Chapters));
                 }
-            }
+                return textChecks;
+            }, limit.Token);
+            foreach (var check in checks) Report(check);
             limit.Token.ThrowIfCancellationRequested();
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+        {
+            if (report.Failure == null) report.Fail(ex, cancelled: true);
+            throw;
+        }
         catch (OperationCanceledException) when (limit.IsCancellationRequested)
         {
+            report.ProbeBudgetExpired();
             Warn($"{label}: проверка не завершена за 3 минуты; это ограничение диагностики, а не доказательство неработоспособности сайта");
         }
         catch (AudioDownloadNotAllowedException)
@@ -1060,6 +1113,7 @@ public sealed class DiagnosticsRunner(
         {
             _rateLimits.Record(text, ex);
             Fail($"{label}: скачивание не удалось за {sw.Elapsed.TotalSeconds:0.0} с: {ex}");
+            report.Fail(ex);
             if (CertificatePolicy.LastRejection != null) Info($"последний отказ по сертификату: {CertificatePolicy.LastRejection}");
         }
         finally
@@ -1067,6 +1121,7 @@ public sealed class DiagnosticsRunner(
             CertificatePolicy.Traced -= trace;
             TryDelete(work);
             Check(!Directory.Exists(work), $"{label}: временные книги удалены");
+            foreach (var entry in report.ExportLines()) _structuredLog.Append(entry);
         }
     }
 
@@ -1174,7 +1229,7 @@ public sealed class DiagnosticsRunner(
         yield return $"Настройки: текстовый формат по умолчанию {s.TextFormat}, манга и комиксы — CBZ, картинки {YesNo(s.Images)}, " +
                      $"обложка файлом {YesNo(s.Cover)}, доп. файлы {YesNo(s.Additional)} [{string.Join(",", s.AdditionalTypes)}], " +
                      $"шаблон имени «{s.BookNamePattern}»";
-        yield return $"Настройки: таймаут {s.Timeout} с, режим задержки {s.DelayMode}, своя задержка {s.CustomDelaySeconds} с, прокси {MaskProxy(s.Proxy)}, " +
+        yield return $"Настройки: соединение/заголовки {s.HeadersTimeoutSeconds} с, простой чтения {s.ReadIdleTimeoutSeconds} с, режим задержки {s.DelayMode}, своя задержка {s.CustomDelaySeconds} с, прокси {MaskProxy(s.Proxy)}, " +
                      $"не проверять сертификаты {YesNo(s.AllowInsecureTls)}, подробный журнал {YesNo(s.DebugLog)}, " +
                      $"пропускать диалог скачивания {YesNo(s.AutoStartOnShare)}";
         yield return $"Сохранение книг: {storage.DestinationLabel}";

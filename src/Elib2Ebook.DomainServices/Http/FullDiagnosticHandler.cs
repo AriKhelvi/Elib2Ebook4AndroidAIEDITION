@@ -11,6 +11,9 @@ public sealed class FullDiagnosticHandler(FullDiagnosticTrace trace, CookieConta
 {
     private const int BufferSize = 64 * 1024;
     private static readonly TimeSpan ErrorBodyBudget = TimeSpan.FromSeconds(10);
+    private static readonly HttpRequestOptionsKey<bool> DeferredErrorBody = new("Elib2Ebook.DeferredDiagnosticErrorBody");
+
+    internal static void DeferErrorBodyPrefetch(HttpRequestMessage request) => request.Options.Set(DeferredErrorBody, true);
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
@@ -43,7 +46,13 @@ public sealed class FullDiagnosticHandler(FullDiagnosticTrace trace, CookieConta
                 // Защита/ошибка часто проверяется только по статусу и сразу Dispose.
                 // Префикс восстанавливается из временного файла; успешный ответ не читаем заранее.
                 if (!response.IsSuccessStatusCode && request.Method != HttpMethod.Head)
-                    await content.CaptureErrorBodyAsync(ErrorBodyBudget, ct);
+                {
+                    // Бюджет заголовков заканчивается до чтения тела. Иначе зависшая
+                    // страница 403/429 превратит уже известный HTTP-отказ в таймаут.
+                    if (request.Options.TryGetValue(DeferredErrorBody, out var deferred) && deferred)
+                        trace.Write("body-prefetch " + id, "deferred: status preserved; body captured only when caller reads; unread body is partial");
+                    else await content.CaptureErrorBodyAsync(ErrorBodyBudget, ct);
+                }
             }
             return response;
         }

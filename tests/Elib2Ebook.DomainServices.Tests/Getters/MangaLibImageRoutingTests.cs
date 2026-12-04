@@ -43,7 +43,7 @@ public sealed class MangaLibImageRoutingTests
         });
         var options = new Options { Start = 1, End = 1, Format = ["cbz"], DelayMode = 1 };
         var logger = new AfAuditSupport.AuditLogger();
-        using var config = AfAuditSupport.Config(new RequestPolicyHandler(new RequestPacer(options), logger, handler), options, logger);
+        using var config = AfAuditSupport.Config(new RequestPolicyHandler(new RequestPacer(options, new SiteRequestPolicy()), logger, handler), options, logger);
         using var getter = new MangaLibGetter(config);
         await getter.Init();
 

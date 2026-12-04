@@ -16,10 +16,6 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
 {
     protected override string Extension => "epub";
 
-    private readonly EpubWriter _writer = new();
-
-    private List<TempFile> Images { get; set; } = [];
-
     private static HtmlDocument ParseContent(string html)
     {
         var document = new HtmlDocument();
@@ -67,7 +63,7 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
     /// <param name="directory">Путь к директории с файлами</param>
     /// <param name="searchPattern">Шаблон поиска файлов</param>
     /// <returns></returns>
-    private void WithFiles(string directory, string searchPattern)
+    private static void WithFiles(EpubWriter writer, string directory, string searchPattern)
     {
         foreach (var file in FileProvider.Instance.GetFiles(directory, searchPattern))
         {
@@ -75,7 +71,7 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
             var type = file.Name.EndsWith(".ttf") ? EpubContentType.FontTruetype :
                 file.Name.EndsWith(".css") ? EpubContentType.Css : throw new Exception($"Неизвестный тип файла {fileName}");
 
-            _writer.AddFile(fileName, file.ReadAllBytes(), type);
+            writer.AddFile(fileName, file.ReadAllBytes(), type);
         }
     }
 
@@ -99,30 +95,30 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
         return path.EndsWith(".svg", StringComparison.InvariantCultureIgnoreCase) ? ImageFormat.Svg : ImageFormat.Jpeg;
     }
 
-    private void Write(Book book)
+    private void Write(Book book, EpubWriter writer, List<TempFile> images)
     {
-        _writer.AddAuthor(book.Author.Name);
+        writer.AddAuthor(book.Author.Name);
 
         foreach (var coAuthor in book.CoAuthors)
         {
-            _writer.AddAuthor(coAuthor.Name);
+            writer.AddAuthor(coAuthor.Name);
         }
 
-        _writer.SetTitle(book.Title);
+        writer.SetTitle(book.Title);
 
         if (book.Cover != null)
         {
-            _writer.SetCover(book.Cover.Content, GetImageFormat(book.Cover.FullName));
+            writer.SetCover(book.Cover.Content, GetImageFormat(book.Cover.FullName));
         }
 
         if (!string.IsNullOrWhiteSpace(book.Annotation))
         {
-            _writer.AddDescription(book.Annotation.AsHtmlDoc().DocumentNode.GetText());
+            writer.AddDescription(book.Annotation.AsHtmlDoc().DocumentNode.GetText());
         }
 
         if (book.Seria != null)
         {
-            _writer.AddCollection(book.Seria.Name, book.Seria.Number);
+            writer.AddCollection(book.Seria.Name, book.Seria.Number);
         }
 
         var pattern = FileProvider.Instance.ReadAllText($"{Options.ResourcesPath}/ChapterPattern.xhtml");
@@ -145,8 +141,8 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
                 if (note.Name is "div" or "section") note.Name = "aside";
             foreach (var image in chapter.Images)
             {
-                _writer.AddFile(image.FullName, [], GetImageFormat(image.FullName).ToEpubContentType());
-                Images.Add(image);
+                writer.AddFile(image.FullName, [], GetImageFormat(image.FullName).ToEpubContentType());
+                images.Add(image);
             }
 
             // FB2 использует общие якоря книги; в EPUB они должны указывать на файл нужной главы.
@@ -157,17 +153,22 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
                 if (value?.StartsWith('#') == true && anchorFiles.TryGetValue(Uri.UnescapeDataString(value[1..]), out var target)
                     && target != item.Id + ".html") href.Value = target + value;
             }
-            _writer.AddChapter(chapter.Title.HtmlDecode().ReplaceNewLine().RemoveInvalidChars(),
+            writer.AddChapter(chapter.Title.HtmlDecode().ReplaceNewLine().RemoveInvalidChars(),
                 ApplyPattern(pattern, chapter.Title, document.DocumentNode.InnerHtml), item.Id);
         }
 
-        WithFiles(Options.ResourcesPath, "*.ttf");
-        WithFiles(Options.ResourcesPath, "*.css");
+        WithFiles(writer, Options.ResourcesPath, "*.ttf");
+        WithFiles(writer, Options.ResourcesPath, "*.css");
     }
 
     protected override async Task BuildInternal(Book book, string fileName)
     {
-        Write(book);
-        await _writer.Write(fileName, Images.Select(image => new FileMeta(image.FullName, image.FilePath)));
+        // Сборщик можно использовать повторно, в том числе после ошибки. Book владеет TempFile;
+        // локальный writer заимствует их только до окончания этой сборки и ничего не удаляет.
+        var writer = new EpubWriter();
+        var images = new List<TempFile>();
+        Write(book, writer, images);
+        await writer.Write(fileName, images.Select(image => new FileMeta(image.FullName, image.FilePath)));
+        await EpubGenreMetadata.WriteAsync(fileName, book.Genres);
     }
 }

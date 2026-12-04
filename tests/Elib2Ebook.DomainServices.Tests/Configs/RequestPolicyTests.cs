@@ -173,7 +173,7 @@ public class RequestPolicyTests
             return Task.FromResult(response);
         });
 
-        var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetHtmlDocWithTriesAsync(new Uri("https://example.org/book")));
+        var error = await Assert.ThrowsAnyAsync<HttpRequestException>(() => client.GetHtmlDocWithTriesAsync(new Uri("https://example.org/book")));
         Assert.Equal(status, error.StatusCode);
         Assert.Equal(1, calls);
         if (status == HttpStatusCode.TooManyRequests) Assert.Contains("30 сек", error.Message);
@@ -184,7 +184,7 @@ public class RequestPolicyTests
     {
         var calls = 0;
         var pacer = new RequestPacer(() => TimeSpan.FromSeconds(1), () => TimeSpan.Zero,
-            (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token));
+            (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token), new SiteRequestPolicy());
         using var client = Client(pacer, (_, _) =>
         {
             calls++;
@@ -322,11 +322,12 @@ public class RequestPolicyTests
     private sealed class Clock
     {
         public TimeSpan Now;
-        public RequestPacer Pacer() => new(() => TimeSpan.FromSeconds(1), () => Now, async (duration, token) =>
+        public RequestPacer Pacer() => new(() => TimeSpan.FromSeconds(1), () => Now, Wait, new SiteRequestPolicy(() => Now, Wait));
+        private async Task Wait(TimeSpan duration, CancellationToken token)
         {
             await Task.Yield();
             token.ThrowIfCancellationRequested();
             Now += duration;
-        });
+        }
     }
 }

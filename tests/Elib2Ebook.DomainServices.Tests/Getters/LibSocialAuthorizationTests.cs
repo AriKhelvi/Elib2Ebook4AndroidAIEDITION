@@ -19,7 +19,7 @@ public class LibSocialAuthorizationTests
     {
         using var fixture = new AuthFixture((HttpStatusCode)status);
 
-        var error = await Assert.ThrowsAsync<HttpRequestException>(fixture.Getter.Authorize);
+        var error = await Assert.ThrowsAnyAsync<HttpRequestException>(fixture.Getter.Authorize);
 
         Assert.Equal((HttpStatusCode)status, error.StatusCode);
         Assert.Contains($"{status}", error.Message);
@@ -375,7 +375,7 @@ public class LibSocialAuthorizationTests
                 throw new InvalidOperationException("Непредусмотренный запрос в проверке авторизации");
             });
             // Настоящая политика выполняет переход OAuth, весь транспорт остаётся подставным.
-            var policy = new RequestPolicyHandler(new RequestPacer(options), Logger, Transport);
+            var policy = new RequestPolicyHandler(new RequestPacer(options, new SiteRequestPolicy()), Logger, Transport);
             Config = AfAuditSupport.Config(policy, options, Logger);
             Getter = new RanobeLibGetter(Config);
         }

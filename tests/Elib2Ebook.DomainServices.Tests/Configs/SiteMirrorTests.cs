@@ -137,7 +137,7 @@ public class SiteMirrorTests
             return Ok();
         });
         var router = new MirrorRoutingHandler(new(Site, Site, Mirror, true)) { InnerHandler = transport };
-        using var client = new HttpClient(new RequestPolicyHandler(new RequestPacer(new Options { DelayMode = 0 }), null, router));
+        using var client = new HttpClient(new RequestPolicyHandler(new RequestPacer(new Options { DelayMode = 0 }, new SiteRequestPolicy()), null, router));
         using var get = new HttpRequestMessage(HttpMethod.Get, new Uri(Site, "/book"));
         get.Headers.TryAddWithoutValidation("Session-Id", "private-test-value");
         using var first = await client.SendAsync(get);

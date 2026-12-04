@@ -104,7 +104,7 @@ public sealed class LitnetImageReferrerTests
     {
         var options = new Options { DelayMode = 1 };
         var logger = new AfAuditSupport.AuditLogger();
-        return AfAuditSupport.Config(new RequestPolicyHandler(new RequestPacer(options), logger, handler), options, logger);
+        return AfAuditSupport.Config(new RequestPolicyHandler(new RequestPacer(options, new SiteRequestPolicy()), logger, handler), options, logger);
     }
 
     private static HttpResponseMessage ImageResponse()

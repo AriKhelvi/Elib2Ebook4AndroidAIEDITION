@@ -12,8 +12,8 @@ public sealed class RequestPacer
     private TimeSpan? _lastStart;
     private readonly SiteRequestPolicy _sitePolicy;
 
-    public RequestPacer(Options options)
-        : this(() => GetInterval(options, Random.Shared.NextDouble())) { }
+    public RequestPacer(Options options, SiteRequestPolicy sitePolicy = null)
+        : this(() => GetInterval(options, Random.Shared.NextDouble()), sitePolicy: sitePolicy) { }
 
     /// <summary>Монотонные часы и ожидание можно подменить для проверки без настоящих пауз.</summary>
     public RequestPacer(Func<TimeSpan> interval, Func<TimeSpan> now = null,
@@ -52,6 +52,7 @@ public sealed class RequestPacer
         Task<T> pending;
         try
         {
+            _sitePolicy.ThrowIfBlocked(uri);
             var interval = _interval();
             var minimum = _sitePolicy.GetMinimumInterval(uri);
             onInterval?.Invoke(interval > minimum ? interval : minimum);

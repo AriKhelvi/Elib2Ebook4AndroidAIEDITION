@@ -29,7 +29,7 @@ public sealed class ReadliImageRoutingTests
             content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
         });
-        using var client = new HttpClient(new RequestPolicyHandler(new RequestPacer(options), NullLogger.Instance, handler));
+        using var client = new HttpClient(new RequestPolicyHandler(new RequestPacer(options, new SiteRequestPolicy()), NullLogger.Instance, handler));
         client.DefaultRequestHeaders.Add("X-Session", "synthetic-session");
         using var config = new BookGetterConfig(options, client, new CookieContainer(), TempFolderFactory.Create(null), NullLogger.Instance);
         using var getter = new ReadliGetter(config);

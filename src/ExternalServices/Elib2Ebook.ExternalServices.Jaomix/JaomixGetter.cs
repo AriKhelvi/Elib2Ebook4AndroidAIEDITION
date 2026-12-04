@@ -12,6 +12,14 @@ namespace Elib2Ebook.ExternalServices.Jaomix;
 
 public class JaomixGetter(BookGetterConfig config) : GetterBase(config)
 {
+    public const int MaximumCaptchaAttempts = 2;
+
+    /// <summary>
+    /// Оболочка ждёт ручной проверки, обновляет cookies этого задания в прежнем Client и подтверждает продолжение.
+    /// Без callback CAPTCHA остаётся ошибкой. Повторно скачивать книгу или выбирать другой аккаунт здесь нельзя.
+    /// </summary>
+    public Func<JaomixCaptchaChallenge, CancellationToken, Task<bool>> ResolveCaptchaAsync { get; set; }
+
     protected override Uri SystemUrl => new("https://jaomix.ru/");
 
     protected override string GetId(Uri url)
@@ -59,9 +67,40 @@ public class JaomixGetter(BookGetterConfig config) : GetterBase(config)
     private async Task<HtmlDocument> GetChapter(UrlChapter chapter)
     {
         var url = chapter.Url;
-        var doc = await Config.Client.GetHtmlDocWithTriesAsync(url);
-        if (doc.QuerySelector("div.h-captcha, div.but-captcha") != null)
-            throw new InvalidOperationException($"Jaomix требует CAPTCHA ({url}); текст главы не получен.");
+        HtmlDocument doc;
+        var resolver = ResolveCaptchaAsync;
+        for (var attempt = 0; ; attempt++)
+        {
+            Config.CancellationToken.ThrowIfCancellationRequested();
+            // Тот же клиент и стек загрузки: полученные раньше главы и временные картинки остаются живы.
+            using var response = await Config.Client.SendWithTriesAsync(() => new HttpRequestMessage(HttpMethod.Get, url),
+                cancellationToken: Config.CancellationToken);
+            var html = await response.Content.ReadAsStringAsync(Config.CancellationToken);
+            doc = html.AsHtmlDoc();
+            if (doc.QuerySelector("div.h-captcha, div.but-captcha") == null)
+            {
+                response.EnsureDownloadSuccess();
+                break;
+            }
+            // 429 и ошибки сервера не маскируем предложением решить CAPTCHA.
+            if (!response.IsSuccessStatusCode && response.StatusCode != System.Net.HttpStatusCode.Forbidden)
+                response.EnsureDownloadSuccess();
+            if (resolver == null)
+                throw new InvalidOperationException($"Jaomix требует CAPTCHA ({url}); текст главы не получен.");
+            if (attempt >= MaximumCaptchaAttempts)
+                throw new InvalidOperationException("Jaomix повторно требует CAPTCHA после двух ручных проверок. Загрузка остановлена; неполная книга не сохранена.");
+            response.Dispose();
+            Config.Logger.LogInformation("Jaomix ожидает ручную проверку CAPTCHA для текущей главы. Уже полученные главы сохранены в текущем задании.");
+            var challenge = new JaomixCaptchaChallenge(Guid.NewGuid(), url, chapter.Title, attempt + 1)
+            {
+                UserAgent = BrowserSiteSession.FromSiteAuthSession(Config.Options.SiteSession)?.UserAgent
+                    ?? Config.Client.DefaultRequestHeaders.UserAgent.ToString()
+            };
+            var completed = await resolver(challenge, Config.CancellationToken).WaitAsync(Config.CancellationToken);
+            Config.CancellationToken.ThrowIfCancellationRequested();
+            if (!completed) throw new JaomixCaptchaCancelledException(Config.CancellationToken);
+            Config.Logger.LogInformation("Ручная проверка подтверждена. Повторяю запрос только остановленной главы Jaomix.");
+        }
         var content = doc.QuerySelector("div.themeform") ?? doc.QuerySelector("div.entry-content")
             ?? throw new InvalidOperationException($"Jaomix не вернул текст главы ({url}); возможно ограничение доступа или изменение разметки.");
         content.RemoveNodes("script, .adblock-service, .lazyblock");

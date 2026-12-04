@@ -47,6 +47,14 @@ public class Options
     [Option('t', "timeout", Required = false, HelpText = "Timeout для запросов в секундах", Default = 120)]
     public int Timeout { get; set; }
 
+    /// <summary>Соединение и ожидание заголовков; null сохраняет старый Timeout.</summary>
+    [Option("headers-timeout", HelpText = "Соединение и заголовки, секунд")]
+    public double? HeadersTimeoutSeconds { get; set; }
+
+    /// <summary>Максимальный простой между чтениями тела, а не длительность всей загрузки.</summary>
+    [Option("read-idle-timeout", HelpText = "Простой чтения ответа, секунд")]
+    public double? ReadIdleTimeoutSeconds { get; set; }
+
     [Option('d', "delay", Required = false, HelpText = "Задержка между запросами в секундах", Default = 0)]
     public int Delay { get; set; }
 

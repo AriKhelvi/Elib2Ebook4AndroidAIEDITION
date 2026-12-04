@@ -14,6 +14,46 @@ public class FicbookGetterTests
         "<a itemprop='author' href='/authors/123'>Автор</a><div itemprop='description'>Описание</div></body></html>";
 
     [Theory]
+    [InlineData("fb2")]
+    [InlineData("epub")]
+    [InlineData("txt")]
+    public async Task AnonymizedRealReaderMarkupReplaysIntoFinishedBookWithoutNetwork(string format)
+    {
+        // Жалоба 3593834: форма API/теги сохранены, текст автора и идентификаторы заменены.
+        var handler = new Handler([PartWithNotes(1, 1, "До главы", "После главы")])
+        { Text = "<right>Выровненный абзац</right>\n<tab>Основной абзац" };
+        var directory = Path.Combine(Path.GetTempPath(), "ficbook-replay-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var options = new Options { Format = [format], SavePath = directory, BookNamePattern = "{Book.Title}" };
+            using var getter = await CreateGetter(handler, options);
+            using var book = await getter.Get(BookUri);
+            await Elib2Ebook.DomainServices.Misc.BuilderProvider.Get(format, options,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance).Build(book);
+            Assert.Equal(3, handler.Requests.Count);
+            Assert.Single(handler.TextRequests);
+            var path = Path.Combine(directory, "Книга." + format);
+            string readable;
+            if (format == "epub")
+            {
+                using var archive = System.IO.Compression.ZipFile.OpenRead(path);
+                using var stream = archive.Entries.Single(e => e.FullName.EndsWith("chapter-1.html")).Open();
+                readable = System.Xml.Linq.XDocument.Load(stream).Root!.Value;
+            }
+            else if (format == "fb2") readable = System.Xml.Linq.XDocument.Load(path).Root!.Value;
+            else readable = await File.ReadAllTextAsync(path);
+            Assert.Contains("Выровненный абзац", readable);
+            Assert.DoesNotContain("<right>", readable);
+            Assert.DoesNotContain("<tab>", readable);
+            var before = readable.IndexOf("До главы", StringComparison.Ordinal);
+            var text = readable.IndexOf("Основной абзац", StringComparison.Ordinal);
+            var after = readable.IndexOf("После главы", StringComparison.Ordinal);
+            Assert.True(before >= 0 && text > before && after > text);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task BrowserSessionKeepsCapturedOriginInsteadOfAnonymousMirrorFallback(bool challenge)

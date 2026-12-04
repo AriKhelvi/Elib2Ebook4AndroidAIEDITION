@@ -95,6 +95,15 @@ public sealed class AppSettings
 
     private static int TimeoutPreset(int seconds) => seconds switch { 60 => 1, 120 => 2, 240 => 3, _ => 4 };
 
+    public int HeadersTimeoutSeconds => Timeout;
+
+    /// <summary>До отдельной настройки наследует прежний таймаут пользователя.</summary>
+    public int ReadIdleTimeoutSeconds
+    {
+        get => Math.Clamp(P.Get(nameof(ReadIdleTimeoutSeconds), Timeout), 5, 3600);
+        set => Set(nameof(ReadIdleTimeoutSeconds), Math.Clamp(value, 5, 3600));
+    }
+
     /// <summary>Пауза между запросами в секундах (--delay) — для сайтов, которые не любят частые запросы.</summary>
     public int Delay
     {

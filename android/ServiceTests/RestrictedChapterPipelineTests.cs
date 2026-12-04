@@ -43,6 +43,10 @@ public sealed class RestrictedChapterPipelineTests
         // Читаем историю заново с диска: нельзя оставить успешную запись без полного файла.
         var record = Assert.Single(new HistoryStore().Records);
         Assert.True(record.Failed);
+        Assert.NotNull(record.OperationId);
+        Assert.NotNull(record.Failure);
+        Assert.Equal(Elib2Ebook.DomainServices.Misc.DownloadStage.Downloading, record.Failure.Stage);
+        Assert.Contains(fixture.Manager.StructuredReport, line => line.Contains(record.OperationId) && line.Contains("summary"));
         Assert.Contains("вход", record.Error, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(record.Files);
         Assert.Null(record.Start);

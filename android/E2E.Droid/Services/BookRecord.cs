@@ -67,6 +67,9 @@ public sealed class BookRecord
     /// <summary>Текст ошибки; не пусто — книгу скачать не удалось.</summary>
     public string Error { get; set; }
 
+    public string OperationId { get; set; }
+    public Elib2Ebook.DomainServices.Misc.DownloadFailure Failure { get; set; }
+
     /// <summary>Файлы книги в папке сохранения (без россыпи доп. файлов).</summary>
     public List<SavedFile> Files { get; set; } = [];
 

@@ -19,6 +19,19 @@ public sealed class TimeoutSettingsTests : IDisposable
         Assert.Equal(120, settings.CustomTimeoutSeconds);
     }
 
+    [Fact]
+    public void ReadIdleTimeoutMigratesExistingValueAndCanBeChangedIndependently()
+    {
+        Preferences.Default.Set("Timeout", 37);
+        var settings = new AppSettings();
+        Assert.Equal(37, settings.HeadersTimeoutSeconds);
+        Assert.Equal(37, settings.ReadIdleTimeoutSeconds);
+        settings.ReadIdleTimeoutSeconds = 90;
+        settings.Timeout = 60;
+        Assert.Equal(60, new AppSettings().HeadersTimeoutSeconds);
+        Assert.Equal(90, new AppSettings().ReadIdleTimeoutSeconds);
+    }
+
     [Theory]
     [InlineData(60, 1)]
     [InlineData(120, 2)]

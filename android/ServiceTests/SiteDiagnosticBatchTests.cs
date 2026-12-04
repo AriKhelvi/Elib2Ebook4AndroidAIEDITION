@@ -225,14 +225,33 @@ public sealed class SiteDiagnosticBatchTests : IDisposable
         Assert.Contains("аудиокниг", audio.Detail);
     }
 
+    [Theory]
+    [InlineData(500)]
+    [InlineData(502)]
+    [InlineData(503)]
+    [InlineData(504)]
+    public async Task ServerErrorIsNotASuccessOrAParserFailureAndDoesNotStopOtherSites(int status)
+    {
+        var results = await SiteDiagnosticBatch.RunAsync([Case("server"), Case("next")], (item, _) =>
+        {
+            if (item.Id == "server") throw new InvalidOperationException("private-wrapper",
+                new HttpRequestException("private-response", null, (HttpStatusCode)status));
+            return Task.FromResult(new SiteProbeOutcome(SiteDiagnosticStatus.Ok, "Проверено"));
+        }, null, CancellationToken.None);
+        Assert.Equal([SiteDiagnosticStatus.ServerError, SiteDiagnosticStatus.Ok], results.Select(item => item.Status));
+        Assert.Contains($"HTTP {status}", results[0].Detail);
+        Assert.DoesNotContain("private-", results[0].Detail);
+        Assert.Contains("ошибок сервера 1", SiteDiagnosticBatch.DescribeSummary(results));
+    }
+
     [Fact]
     public void SummaryCountsEachCaseSeparatelyFromDistinctSites()
     {
         var results = Enum.GetValues<SiteDiagnosticStatus>().Select((status, index) =>
             new SiteDiagnosticResult(Case(index.ToString()), status, "", TimeSpan.Zero)).ToArray();
         var summary = SiteDiagnosticBatch.DescribeSummary(results);
-        Assert.Contains("Сайтов 1, примеров 9", summary);
-        Assert.Contains("завершено проб 7", summary);
+        Assert.Contains("Сайтов 1, примеров 10", summary);
+        Assert.Contains("завершено проб 8", summary);
         Assert.Contains("OK 1", summary);
         Assert.Contains("ошибок 1", summary);
         Assert.Contains("пропущено 1, отменено 1", summary);

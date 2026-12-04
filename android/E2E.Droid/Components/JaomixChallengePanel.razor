@@ -1,0 +1,25 @@
+@inject JaomixChallengeService Challenges
+@implements IDisposable
+
+@if (Challenges.Current is { } challenge)
+{
+    <section class="card card-padded" role="status" aria-live="polite">
+        <h2 class="card-title">Jaomix просит пройти проверку</h2>
+        <p>@challenge.ChapterTitle</p>
+        <p class="card-subtitle">Загрузка приостановлена. Решите CAPTCHA во встроенном браузере и нажмите «Продолжить скачивание». Уже полученные главы повторно скачиваться не будут.</p>
+        @if (challenge.Error != null)
+        {
+            <p class="card-subtitle" role="alert">@challenge.Error</p>
+        }
+        <div class="card-actions compact">
+            <button type="button" class="btn btn-filled" disabled="@challenge.BrowserOpen" @onclick="() => Challenges.OpenAsync(challenge.Id)">@(challenge.BrowserOpen ? "Проверка открыта" : "Открыть проверку")</button>
+            <button type="button" class="btn btn-text" @onclick="() => Challenges.Cancel(challenge.Id)">Отменить загрузку</button>
+        </div>
+    </section>
+}
+
+@code {
+    protected override void OnInitialized() => Challenges.Changed += OnChanged;
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() => Challenges.Changed -= OnChanged;
+}

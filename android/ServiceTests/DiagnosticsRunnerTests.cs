@@ -1,5 +1,7 @@
 using System.Reflection;
+using System.Text.Json;
 using E2E.Droid.Services;
+using Elib2Ebook.DomainServices.Misc;
 
 namespace ServiceTests;
 
@@ -119,6 +121,85 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Equal(invalidImage ? 1 : 0, typeof(DiagnosticsRunner).GetField("_failed", PrivateInstance)!.GetValue(runner));
         Assert.Equal(0, typeof(DiagnosticsRunner).GetField("_warnings", PrivateInstance)!.GetValue(runner));
         Assert.Contains(runner.Log, line => line.Contains("временные книги удалены"));
+        AssertValidationSummary(runner, invalidImage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SiteProbeStructuredSummaryMatchesArchiveValidation(bool invalidImage)
+    {
+        using var fixture = new DiagnosticComicResolverScope();
+        var runner = CreateRunner();
+        var item = new SiteDiagnosticCase("comic", "mangalib.me",
+            "https://mangalib.me/ru/manga/" + (invalidImage ? "invalid" : "valid"), null, null, Images: true);
+
+        var outcome = await (Task<SiteProbeOutcome>)Invoke(runner, "RunSiteProbeAsync", item, CancellationToken.None);
+
+        Assert.Equal(invalidImage ? SiteDiagnosticStatus.Error : SiteDiagnosticStatus.Ok, outcome.Status);
+        AssertValidationSummary(runner, invalidImage);
+    }
+
+    [Fact]
+    public void CancellationAfterPipelineDuringOutputCheckDoesNotKeepCompletedSummary()
+    {
+        var report = new OperationReport();
+        report.SetStage(DownloadStage.Completed); // Конвейер уже собрал файл, но диагностика ещё не проверила его.
+        using var stop = new CancellationTokenSource();
+        Func<IReadOnlyList<DiagnosticCheck>> checkOutput = () =>
+        {
+            Assert.Equal(DownloadStage.Validation, report.Stage);
+            stop.Cancel();
+            return [new(true, "Проверка файла")];
+        };
+        var method = typeof(DiagnosticsRunner).GetMethod("CheckProbeOutput", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+        var error = Assert.Throws<TargetInvocationException>(() => method.Invoke(null, [report, checkOutput, stop.Token]));
+
+        Assert.IsAssignableFrom<OperationCanceledException>(error.InnerException);
+        Assert.Equal(DownloadStage.Validation, report.Stage);
+        Assert.Equal(DownloadFailureCategory.Cancelled, report.Failure!.Category);
+        Assert.Equal(DownloadStage.Validation, report.Failure.Stage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OutputValidationDoesNotTreatWarningsAsErrorsOrPutCheckTextInStructuredReport(bool failed)
+    {
+        var report = new OperationReport();
+        report.SetStage(DownloadStage.Completed);
+        Func<IReadOnlyList<DiagnosticCheck>> checkOutput = () =>
+            [new(false, "private-fixture-token-author-text", Warning: !failed)];
+        var method = typeof(DiagnosticsRunner).GetMethod("CheckProbeOutput", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+        method.Invoke(null, [report, checkOutput, CancellationToken.None]);
+
+        Assert.Equal(failed ? DownloadStage.Validation : DownloadStage.Completed, report.Stage);
+        if (failed) Assert.Equal(DownloadFailureCategory.InvalidOutput, report.Failure!.Category);
+        else Assert.Null(report.Failure);
+        Assert.DoesNotContain("private-fixture-token-author-text", string.Join('\n', report.ExportLines()));
+    }
+
+    private static void AssertValidationSummary(DiagnosticsRunner runner, bool failed)
+    {
+        var events = runner.ReportLines.Where(line => line.StartsWith("# E2E-REPORT ", StringComparison.Ordinal))
+            .Select(line =>
+            {
+                using var json = JsonDocument.Parse(line[13..]);
+                return json.RootElement.Clone();
+            }).ToArray();
+        var summary = Assert.Single(events, item => item.TryGetProperty("Event", out var kind) && kind.GetString() == "summary");
+        Assert.Equal(failed ? "Validation" : "Completed", summary.GetProperty("Stage").GetString());
+        if (failed)
+        {
+            Assert.Equal("InvalidOutput", summary.GetProperty("Failure").GetProperty("Category").GetString());
+            Assert.Equal("Validation", summary.GetProperty("Failure").GetProperty("Stage").GetString());
+        }
+        else Assert.Equal(JsonValueKind.Null, summary.GetProperty("Failure").ValueKind);
+        var lastStage = events.Where(item => item.TryGetProperty("Data", out _)).Select(item => item.GetProperty("Data"))
+            .Last(item => item.GetProperty("Event").GetString() == "stage");
+        Assert.Equal(failed ? "Validation" : "Completed", lastStage.GetProperty("Stage").GetString());
     }
 
     [Fact]
@@ -242,15 +323,15 @@ public sealed class DiagnosticsRunnerTests : IDisposable
 
     [Theory]
     [InlineData(120, 4, 120, true)]
-    [InlineData(120, 4, 60, true)]
+    [InlineData(120, 4, 60, false)]
     [InlineData(120, 4, 59.99, false)]
-    [InlineData(5, 4, 5, true)]
+    [InlineData(5, 4, 5, false)]
     [InlineData(5, 4, 4.99, false)]
-    [InlineData(10, 3, 1, true)]
+    [InlineData(10, 3, 1, false)]
     [InlineData(11, 3, 120, false)]
     [InlineData(5, 2, 120, false)]
     [InlineData(5, 1, 120, false)]
-    public void AllSitesDelayGuardUsesEffectiveTimeoutAndSelectedDelayMode(int timeout, int mode, double delay, bool blocked)
+    public void AllSitesDelayGuardUsesOverallProbeBudgetNotNetworkTimeout(int timeout, int mode, double delay, bool blocked)
     {
         var settings = new AppSettings { Timeout = timeout, DelayMode = mode, CustomDelaySeconds = delay };
 
@@ -268,10 +349,10 @@ public sealed class DiagnosticsRunnerTests : IDisposable
     {
         var guard = typeof(DiagnosticsRunner).GetMethod("GetSiteMinimumDelayProblem", BindingFlags.Static | BindingFlags.NonPublic)!;
         Assert.Null(guard.Invoke(null, [new Uri("https://unrelated.example/book"), 5d, 90d]));
-        var detail = (string)guard.Invoke(null, [new Uri("https://boovell.ru/story/book"), 15d, 90d]);
+        var detail = (string)guard.Invoke(null, [new Uri("https://boovell.ru/story/book"), 120d, 15d]);
         Assert.Contains("15", detail);
-        Assert.Contains("не ошибка загрузчика", detail);
-        Assert.Null(guard.Invoke(null, [new Uri("https://boovell.ru/story/book"), 16d, 90d]));
+        Assert.Contains("короткую диагностику", detail);
+        Assert.Null(guard.Invoke(null, [new Uri("https://boovell.ru/story/book"), 5d, 90d]));
     }
 
     [Fact]
@@ -465,6 +546,8 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         StartupLog.Begin(logs);
         StartupLog.MarkReady();
         File.WriteAllText(Path.Combine(logs, "diagnostics-last.log"), "Старая диагностика");
+        File.WriteAllText(Path.Combine(logs, "download-events.jsonl"), "Старые события скачивания");
+        File.WriteAllText(Path.Combine(logs, "diagnostics-events.jsonl"), "Старые события диагностики");
         var book = Path.Combine(FileSystem.AppDataDirectory, "book.fb2");
         var history = Path.Combine(FileSystem.AppDataDirectory, "history.json");
         var exported = Path.Combine(logs, "E2E-diagnostics-exported.txt");
@@ -485,7 +568,7 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Empty(StartupLog.FailedLines());
         Assert.Null(runner.Summary);
         Assert.Null(runner.Result);
-        foreach (var name in new[] { "download.log", "diagnostics-last.log", "startup.log", "startup-failed.log" })
+        foreach (var name in new[] { "download.log", "diagnostics-last.log", "startup.log", "startup-failed.log", "download-events.jsonl", "diagnostics-events.jsonl" })
             Assert.False(File.Exists(Path.Combine(logs, name)));
         foreach (var path in new[] { book, history, exported }) Assert.Equal("Сохранённые данные", File.ReadAllText(path));
         Assert.True(runner.TryClearLogs(out error), error);

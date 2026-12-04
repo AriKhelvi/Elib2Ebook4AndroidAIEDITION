@@ -192,8 +192,11 @@ public static class BookPipeline
     /// <param name="ct">Отмена. Ядро токен не принимает, поэтому отмена реализована через закрытие HttpClient.</param>
     /// <exception cref="OperationCanceledException">Если загрузку отменили.</exception>
     public static async Task<BookJobResult> RunAsync(Options options, ILogger logger, Action<BookPreview> onPreview, CancellationToken ct,
-        SiteMirrorRoute mirrorRoute = null, bool mirrorSelectionCaptured = false, FullDiagnosticTrace fullTrace = null)
+        SiteMirrorRoute mirrorRoute = null, bool mirrorSelectionCaptured = false, FullDiagnosticTrace fullTrace = null,
+        OperationReport report = null, Action<GetterBase, BookGetterConfig> configureGetter = null)
     {
+        report ??= OperationReport.Current ?? new OperationReport();
+        using var reportScope = report.Activate();
         NormalizeAdditionalTypes(options);
         Directory.CreateDirectory(options.SavePath);
         Directory.CreateDirectory(options.TempPath);
@@ -248,9 +251,10 @@ public static class BookPipeline
 
         var stage = "создание загрузчика";
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        void Stage(string name)
+        void Stage(DownloadStage value, string name = null)
         {
-            stage = name;
+            stage = name ?? DownloadFailure.StageLabel(value);
+            report.SetStage(value);
             if (logger.IsEnabled(LogLevel.Debug))
                 logger.LogDebug("Конвейер: этап={Stage}; прошло={Elapsed} мс; память managed={Memory} байт; отмена={Cancelled}",
                     stage, elapsed.ElapsedMilliseconds, GC.GetTotalMemory(false), ct.IsCancellationRequested);
@@ -259,14 +263,15 @@ public static class BookPipeline
         {
             // Внимание: GetterBase.Dispose() освобождает весь config (HttpClient, временную папку)
             using var getter = GetterResolver.Create(config, url);
+            configureGetter?.Invoke(getter, config);
 
             logger.LogDebug("Конвейер: загрузчик={Getter}; вход={Credentials}; предпросмотр={Preview}; кэш глав={ChapterCache}; кэш сеанса={AuthCache}",
                 getter.GetType().FullName, config.HasCredentials, onPreview != null && SupportsPreview(getter.GetType()),
                 !string.IsNullOrWhiteSpace(options.ChapterCachePath), !string.IsNullOrWhiteSpace(options.AuthCachePath));
             logger.LogInformation($"Подключаюсь к {url.Host}");
-            Stage("инициализация");
+            Stage(DownloadStage.Initializing);
             await getter.Init();
-            Stage("авторизация");
+            Stage(DownloadStage.Authorization);
             if (options.SiteSession?.Kind == BrowserSiteSession.Kind)
             {
                 logger.LogInformation("Использую сохранённый браузерный сеанс сайта.");
@@ -277,12 +282,12 @@ public static class BookPipeline
 
             if (onPreview != null && SupportsPreview(getter.GetType()))
             {
-                Stage("карточка");
+                Stage(DownloadStage.Preview);
                 await TryPreviewAsync(getter, url, options, logger, onPreview, ct);
             }
 
             // Полная загрузка: главы, картинки (если не выбрано «без картинок»), диапазон глав из options.Start/End
-            Stage("скачивание книги");
+            Stage(DownloadStage.Downloading);
             using var book = await getter.Get(url);
             ct.ThrowIfCancellationRequested();
             if (book.ContentKind == BookContentKind.Audio)
@@ -292,31 +297,32 @@ public static class BookPipeline
                 options.Format = [AudioZipBuilder.Format];
                 onPreview?.Invoke(BookPreview.From(book));
             }
-            Stage("проверка полученных данных");
+            Stage(DownloadStage.Validation);
             if (!options.NoChapters) CheckDownloadedContent(book, logger);
 
             // Один и тот же Book собирается во все выбранные форматы; файлы пишутся в options.SavePath
             foreach (var format in options.Format)
             {
-                Stage("сборка " + format);
+                Stage(DownloadStage.Building, "сборка " + format);
                 await BuilderProvider.Get(format, options, logger, ct).Build(book);
                 ct.ThrowIfCancellationRequested();
             }
 
             if (options.Additional && book.ContentKind != BookContentKind.Audio)
             {
-                Stage("дополнительные файлы");
+                Stage(DownloadStage.AdditionalFiles);
                 // Дополнительные файлы кладутся в подпапку «Автор - Название/…»
                 await new AdditionaFileBuilder(options, logger).Build(book);
             }
 
             var files = Directory.EnumerateFiles(options.SavePath, "*", SearchOption.AllDirectories).ToList();
-            Stage("готово");
+            Stage(DownloadStage.Completed);
             // Обложку забираем до выхода: временные файлы книги удалятся вместе с book
             return new BookJobResult(BookInfo.From(book), options.SavePath, files);
         }
         catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
         {
+            report.Fail(ex, cancelled: true);
             logger.LogDebug("Конвейер отменён на этапе {Stage}; прошло {Elapsed} мс; тип={Type}", stage, elapsed.ElapsedMilliseconds, ex.GetType().FullName);
             // После отмены ядро падает с чем угодно (ObjectDisposedException, HttpRequestException…) —
             // приводим к одному понятному типу
@@ -324,6 +330,7 @@ public static class BookPipeline
         }
         catch (Exception ex)
         {
+            report.Fail(ex, ct.IsCancellationRequested);
             logger.LogDebug("Конвейер: ошибка на этапе {Stage}; прошло {Elapsed} мс; отмена={Cancelled}", stage, elapsed.ElapsedMilliseconds, ct.IsCancellationRequested);
             logger.LogDebug("{ExceptionDump}", ex.ToString());
             throw;
@@ -350,6 +357,8 @@ public static class BookPipeline
             throw new InvalidOperationException("Не получено ни одной главы. Проверьте доступ к книге, выбранный диапазон и журнал; пустой файл не будет сохранён.");
         foreach (var chapter in missing)
             logger.LogWarning("Не получен текст главы «{Title}». Она не войдёт в книгу; возможно, требуется доступ на сайте.", chapter.Title ?? "без названия");
+        if (missing.Count > 0)
+            throw new IncompleteBookException($"Не получено глав: {missing.Count} из {chapters.Count}. Неполная книга не будет выдана за успешно скачанную.");
     }
 
     /// <summary>Обычную ошибку карточки пишем в журнал; HTTP 429 останавливает задание без повторного Get.</summary>

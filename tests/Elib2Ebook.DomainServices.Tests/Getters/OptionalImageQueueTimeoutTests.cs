@@ -37,9 +37,9 @@ public sealed class OptionalImageQueueTimeoutTests
 
         try
         {
-            Assert.True(Stopwatch.GetElapsedTime(started) > config.Client.Timeout);
+            Assert.True(Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(config.Options.Timeout));
             Assert.All(images, image => { Assert.NotNull(image); Assert.Equal(ImageBytes, image.Content); });
-            Assert.Equal(TimeSpan.FromSeconds(1), config.Client.Timeout);
+            Assert.Equal(Timeout.InfiniteTimeSpan, config.Client.Timeout);
             Assert.Empty(logger.Warnings);
             var requests = server.Requests.ToArray();
             Assert.Equal(6, requests.Length);
@@ -110,7 +110,7 @@ public sealed class OptionalImageQueueTimeoutTests
 
         if (status == 429)
             Assert.Equal(HttpStatusCode.TooManyRequests,
-                (await Assert.ThrowsAsync<HttpRequestException>(() => pending.WaitAsync(Deadline))).StatusCode);
+                (await Assert.ThrowsAsync<SiteRequestLimitException>(() => pending.WaitAsync(Deadline))).StatusCode);
         else
             Assert.Null(await pending.WaitAsync(Deadline));
         Assert.Single(server.Requests);
@@ -120,7 +120,7 @@ public sealed class OptionalImageQueueTimeoutTests
         => BookGetterConfig.GetDefault(new Options
         {
             Timeout = 1, DelayMode = delay == 0 ? 1 : 4, CustomDelaySeconds = delay
-        }, logger);
+        }, logger, siteRequestPolicy: new SiteRequestPolicy());
 
     private sealed class ImageGetter(BookGetterConfig config, Uri origin, bool relativeRequest = false) : GetterBase(config)
     {

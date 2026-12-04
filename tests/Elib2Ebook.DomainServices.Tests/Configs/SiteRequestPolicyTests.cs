@@ -7,6 +7,99 @@ namespace Elib2Ebook.DomainServices.Tests.Configs;
 
 public class SiteRequestPolicyTests
 {
+    [Theory]
+    [InlineData("https://unknown.example", "https://unknown.example", 60)]
+    [InlineData("https://sapi.litnet.com", "https://superapi.litnet.com", 60)]
+    [InlineData("https://api.cdnlibs.org", "https://ranobelib.me", 60)]
+    [InlineData("https://api.litres.ru", "https://www.litres.ru", 60)]
+    public async Task Any429StopsFollowingJobsAndKnownApiPartners(string original, string partner, int seconds)
+    {
+        var clock = new Clock();
+        var policy = clock.Policy();
+        var sent = 0;
+        using var first = Client(clock, policy, 0, _ => { sent++; return Response(429); });
+        var error = await Assert.ThrowsAsync<SiteRequestLimitException>(() => first.GetHtmlDocWithTriesAsync(new Uri(original)));
+        Assert.Equal(TimeSpan.FromSeconds(seconds), error.RetryAfter);
+        Assert.Equal(HttpStatusCode.TooManyRequests, error.StatusCode);
+        using var second = Client(clock, policy, 0, _ => { sent++; return Response(200); });
+        await Assert.ThrowsAsync<SiteRequestLimitException>(() => second.GetAsync(partner));
+        Assert.Equal(1, sent);
+        // Похожее имя и посторонний CDN не наследуют ограничение.
+        using var unrelated = await second.GetAsync("https://sapi.litnet.com.unrelated.example");
+        using var cdn = await second.GetAsync("https://img.cdnlibs.org");
+        Assert.Equal(3, sent);
+        clock.Now += TimeSpan.FromSeconds(seconds);
+        using var resumed = await second.GetAsync(partner);
+        Assert.Equal(4, sent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LateMirrorRegistrationPreservesAlreadyObservedCooldown(bool mirrorBlocked)
+    {
+        var clock = new Clock();
+        var policy = clock.Policy();
+        var original = new Uri("https://original.example");
+        var mirror = new Uri("https://mirror.example");
+        // Оба scope уже существуют до регистрации — обычная гонка запуска/смены зеркала.
+        policy.GetMinimumInterval(original);
+        policy.GetMinimumInterval(mirror);
+        using var first = Client(clock, policy, 0, _ => Response(429));
+        await Assert.ThrowsAsync<SiteRequestLimitException>(() => first.GetAsync(mirrorBlocked ? mirror : original));
+        Assert.True(policy.RegisterSiteAlias(original, mirror));
+        Assert.False(policy.RegisterSiteAlias(new Uri("https://another.example"), mirror));
+        Assert.False(policy.RegisterSiteAlias(original, new Uri("https://litnet.com")));
+        using var next = Client(clock, policy, 0, _ => throw new InvalidOperationException("HTTP не должен отправляться"));
+        await Assert.ThrowsAsync<SiteRequestLimitException>(() => next.GetAsync(original));
+        await Assert.ThrowsAsync<SiteRequestLimitException>(() => next.GetAsync(mirror));
+        // Отдельный экземпляр политики не наследует состояние предыдущей проверки.
+        using var isolated = Client(clock, clock.Policy(), 0, _ => Response(200));
+        using var response = await isolated.GetAsync(original);
+    }
+
+    [Fact]
+    public async Task MirrorMergedWhileRequestWaitsRechecksCooldownBeforeSending()
+    {
+        var clock = new Clock();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var policy = new SiteRequestPolicy(() => clock.Now, async (delay, ct) =>
+        {
+            waiting.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            clock.Now += delay;
+        }, () => clock.Utc);
+        var sent = 0;
+        using var initial = Client(clock, policy, 0, _ => { sent++; return Response(200); });
+        using var first = await initial.GetAsync("https://mirror.example/a");
+        using var next = Client(clock, policy, 15, _ => { sent++; return Response(200); });
+        var pending = next.GetAsync("https://mirror.example/b");
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        using var limiting = Response(429);
+        Assert.Throws<SiteRequestLimitException>(() => clock.Pacer(policy, 0)
+            .ObserveResponse(new Uri("https://original.example"), limiting));
+        Assert.True(policy.RegisterSiteAlias(new Uri("https://original.example"), new Uri("https://mirror.example")));
+        release.SetResult();
+        var error = await Assert.ThrowsAsync<SiteRequestLimitException>(() => pending);
+        Assert.Equal(TimeSpan.FromSeconds(45), error.RetryAfter);
+        Assert.Equal(1, sent);
+    }
+
+    [Fact]
+    public async Task GenericRetryAfterDateOverridesFallbackWithoutBeingShortened()
+    {
+        var clock = new Clock();
+        using var client = Client(clock, clock.Policy(), 0, _ =>
+        {
+            var response = Response(429);
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(clock.Utc.AddHours(2));
+            return response;
+        });
+        var error = await Assert.ThrowsAsync<SiteRequestLimitException>(() => client.GetAsync("https://new.example"));
+        Assert.Equal(TimeSpan.FromHours(2), error.RetryAfter);
+    }
+
     [Fact]
     public async Task BoovellFloorSurvivesNewJobsAndExplicitMirrorAndPreservesLongerUserDelay()
     {

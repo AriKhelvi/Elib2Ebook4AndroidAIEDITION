@@ -119,7 +119,8 @@ public sealed class DownloadManager(
     ToastService toasts,
     ILitnetSessionProvider litnetSessions = null,
     CredentialStore credentials = null,
-    OwnerDiagnosticsService ownerDiagnostics = null)
+    OwnerDiagnosticsService ownerDiagnostics = null,
+    JaomixChallengeService challenges = null)
 {
     /// <summary>Журнал ограничен, чтобы книга на тысячу глав не съела память.</summary>
     private const int MaxLogLines = 3000;
@@ -142,6 +143,8 @@ public sealed class DownloadManager(
     /// <summary>Текущее (или последнее) задание. Интерфейс читает всё отсюда; пустое — до первого скачивания.</summary>
     private volatile Job _job = new(new DownloadRequest());
     private readonly BoundedFileLog _persistentLog = new(Path.Combine(FileSystem.AppDataDirectory, "logs", "download.log"));
+    private readonly BoundedFileLog _structuredLog = new(Path.Combine(FileSystem.AppDataDirectory, "logs", "download-events.jsonl"), 4 * 1024 * 1024);
+    public IReadOnlyList<string> StructuredReport => _structuredLog.Read();
 
     /// <summary>
     /// 1 — StartAsync уже идёт (ждёт разрешений). Защита от двойного старта: между проверкой IsRunning
@@ -280,6 +283,7 @@ public sealed class DownloadManager(
             {
                 _job = job;
                 _persistentLog.Reset();
+                _structuredLog.Reset();
                 _persistentLog.Append($"# Запуск скачивания {DateTimeOffset.Now:O}; E2E {platform.AppVersion} ({BuildInfo.Kind(platform.AppVersion)}), сборка {platform.BuildNumber}, коммит {BuildInfo.Commit}");
                 State = DownloadState.Running;
                 job.HoldsService = true;
@@ -423,6 +427,7 @@ public sealed class DownloadManager(
                     _job.LogCharacters = 0;
                 }
                 _persistentLog.Delete();
+                _structuredLog.Delete();
                 clearOtherLogs();
                 return true;
             }
@@ -513,6 +518,8 @@ public sealed class DownloadManager(
 
             // Карточка именно этой книги — для записи о неудаче (в job.Preview её может сменить следующая)
             BookPreview preview = null;
+            var report = new OperationReport();
+            using var reportScope = report.Activate();
 
             try
             {
@@ -560,7 +567,8 @@ public sealed class DownloadManager(
                         SetPreview(job, p);
                         NotifyChanged();
                     }
-                }, ct, request.MirrorByUrl?.GetValueOrDefault(url), mirrorSelectionCaptured: request.MirrorByUrl != null, fullTrace: job.FullTrace);
+                }, ct, request.MirrorByUrl?.GetValueOrDefault(url), mirrorSelectionCaptured: request.MirrorByUrl != null,
+                    fullTrace: job.FullTrace, report: report, configureGetter: challenges == null ? null : challenges.ConfigureGetter);
 
                 // Отменили, пока ядро работало: сохранять уже нечего
                 ct.ThrowIfCancellationRequested();
@@ -569,6 +577,7 @@ public sealed class DownloadManager(
                 stage.Restart();
 
                 Write(job, $"Сохраняю в {storage.DestinationLabel}");
+                report.SetStage(DownloadStage.Saving);
                 await WriteResultAsync(job, async () =>
                 {
                     // Копируем всё, что собрало ядро (книги, обложку, доп. файлы), в общую папку.
@@ -600,6 +609,7 @@ public sealed class DownloadManager(
                         // Файлы уже в папке — запись о них нужна, даже если отмену нажали в последний миг:
                         // иначе книга осталась бы в «Загрузках», но пропала из вкладки «Книги»
                         var record = NewRecord(url, request);
+                        record.OperationId = report.OperationId;
                         record.Files = saved.Where(f => string.IsNullOrEmpty(f.Folder)).ToList();
                         FillRecord(record, result.Info);
                         handedToHistory = true;
@@ -607,6 +617,7 @@ public sealed class DownloadManager(
                         lock (job.Saved) job.Saved.AddRange(saved);
                         DebugLine(job, $"Сохранено за {stage.ElapsedMilliseconds} мс: {string.Join("; ", saved.Select(f => $"{f.Folder}/{f.Name} {f.Size} байт {f.Mime} → {f.Uri}"))}");
                         Write(job, $"Готово: {result.Title} ({DescribeSavedFiles(saved)})");
+                        report.SetStage(DownloadStage.Completed);
                     }
                     finally
                     {
@@ -621,6 +632,13 @@ public sealed class DownloadManager(
             }
             catch (OperationCanceledException) when (job.Cancelled)
             {
+                report.Fail(new OperationCanceledException(), cancelled: true);
+                return;
+            }
+            catch (Elib2Ebook.ExternalServices.Jaomix.JaomixCaptchaCancelledException ex)
+            {
+                report.Fail(ex, cancelled: true);
+                Cancel();
                 return;
             }
             catch (Exception ex)
@@ -643,6 +661,8 @@ public sealed class DownloadManager(
                           "Если сеть надёжная, проверку можно выключить: «Настройки» → «Сеть»"
                         : ex.Message;
                 message = LogText.Clean(message);
+                var failure = report.Fail(ex);
+                message = failure.UserSummary + " " + message;
                 if (ex is MangaChapterLimitException) job.MangaLimitExceeded = true;
                 lock (job.Errors) job.Errors.Add(LogText.Clean($"{url}: {message}"));
                 // В журнал — полный текст исключения со стеком: пригодится для отчёта об ошибке
@@ -653,6 +673,8 @@ public sealed class DownloadManager(
                 {
                     var failed = NewRecord(url, request);
                     failed.Error = message;
+                    failed.OperationId = report.OperationId;
+                    failed.Failure = failure;
                     FillRecord(failed, preview);
                     history.Add(failed);
                     return Task.CompletedTask;
@@ -660,6 +682,9 @@ public sealed class DownloadManager(
             }
             finally
             {
+                lock (_sync)
+                    if (ReferenceEquals(job, _job) && !job.LogCleared)
+                        foreach (var line in report.ExportLines()) _structuredLog.Append(line);
                 TryDelete(workDir);
             }
         }
@@ -840,6 +865,8 @@ public sealed class DownloadManager(
             LitnetSessionProvider = browserLogin ? provider.GetAsync : null,
             Proxy = NullIfEmpty(settings.Proxy),
             Timeout = settings.Timeout,
+            HeadersTimeoutSeconds = settings.HeadersTimeoutSeconds,
+            ReadIdleTimeoutSeconds = settings.ReadIdleTimeoutSeconds,
             Delay = settings.Delay,
             DelayMode = settings.DelayMode,
             CustomDelaySeconds = settings.CustomDelaySeconds,

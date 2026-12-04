@@ -18,6 +18,7 @@
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.StrokiMts/Elib2Ebook.ExternalServices.StrokiMts.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Freedom/Elib2Ebook.ExternalServices.Freedom.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Boovel/Elib2Ebook.ExternalServices.Boovel.csproj" />
+    <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Jaomix/Elib2Ebook.ExternalServices.Jaomix.csproj" />
     <Using Include="Xunit" />
     <Using Include="Microsoft.Maui.ApplicationModel" />
     <Using Include="Microsoft.Maui.Storage" />
@@ -32,6 +33,9 @@
     <Compile Include="../E2E.Droid/Services/AccountAuthService.cs" Link="Shared/AccountAuthService.cs" />
     <Compile Include="../E2E.Droid/Services/BrowserAuthorizationConfirmation.cs" Link="Shared/BrowserAuthorizationConfirmation.cs" />
     <Compile Include="../E2E.Droid/Services/BrowserSessionCapture.cs" Link="Shared/BrowserSessionCapture.cs" />
+    <Compile Include="../E2E.Droid/Services/BrowserInteractionGate.cs" Link="Shared/BrowserInteractionGate.cs" />
+    <Compile Include="../E2E.Droid/Services/JaomixChallengeService.cs" Link="Shared/JaomixChallengeService.cs" />
+    <Compile Include="../E2E.Droid/Services/JaomixChallengeSession.cs" Link="Shared/JaomixChallengeSession.cs" />
     <Compile Include="../E2E.Droid/Services/ToastService.cs" Link="Shared/ToastService.cs" />
     <!-- Проверяем настоящий DownloadManager и его зависимости без Android и сетевых запросов. -->
     <Compile Include="../E2E.Droid/Services/DownloadManager.cs" Link="Shared/DownloadManager.cs" />

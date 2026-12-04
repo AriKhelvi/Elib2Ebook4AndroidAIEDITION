@@ -265,7 +265,7 @@ public sealed class BrowserSiteSessionTests
     public async Task RedirectReceivesOnlyItsOwnSnapshotAndUpdatedCookieOnSameOrigin()
     {
         var count = 0;
-        var policy = new RequestPolicyHandler(new RequestPacer(new Options { Delay = 0 }), null,
+        var policy = new RequestPolicyHandler(new RequestPacer(new Options { Delay = 0 }, new SiteRequestPolicy()), null,
             new BrowserSessionHandler(Snapshot())
             {
                 InnerHandler = new Handler(request =>

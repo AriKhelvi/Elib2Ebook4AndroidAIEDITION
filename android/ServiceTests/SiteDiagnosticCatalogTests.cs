@@ -43,17 +43,20 @@ public class SiteDiagnosticCatalogTests
     {
         var audit = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "CONTENT-AUDIT-2026-11-12.md"));
         var followup = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "DIAGNOSTICS-2026-11-14.md"));
+        var newSites = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "NEW-SITES-AUDIT-2026-12-05.md"));
         string[] userReports =
         [
             "https://bllate.org/book/20455",
             "https://bllate.org/book/17227",
             "https://tl.rulate.ru/book/129557",
             "https://tl.rulate.ru/book/209502",
-            "https://litnet.com/ru/book/v-obyatiyah-krasnoi-planety-b640815"
+            "https://litnet.com/ru/book/v-obyatiyah-krasnoi-planety-b640815",
+            // Пример сносок из экспорта жалоб 03.12; публичный HTML проверен 05.12.2026.
+            "https://fanfics.me/fic241539"
         ];
 
         foreach (var example in SiteDiagnosticCatalog.Samples.Where(test => test.BookUrl != null))
-            Assert.True(audit.Contains(example.BookUrl, StringComparison.Ordinal) || followup.Contains(example.BookUrl, StringComparison.Ordinal) || userReports.Contains(example.BookUrl),
+            Assert.True(audit.Contains(example.BookUrl, StringComparison.Ordinal) || followup.Contains(example.BookUrl, StringComparison.Ordinal) || newSites.Contains(example.BookUrl, StringComparison.Ordinal) || userReports.Contains(example.BookUrl),
                 $"Для примера {example.Id} необходимо зафиксировать источник реальной ссылки.");
     }
 

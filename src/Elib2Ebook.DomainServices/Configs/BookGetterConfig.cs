@@ -46,6 +46,31 @@ public class BookGetterConfig : IDisposable
 
     public CookieContainer CookieContainer { get; }
 
+    /// <summary>Снимок cookie того же задания для ручной CAPTCHA; соседние origin и зеркала не допускаются.</summary>
+    public IReadOnlyList<Cookie> GetBrowserChallengeCookies(Uri origin)
+    {
+        ValidateChallengeOrigin(origin);
+        var state = GetBrowserSessionState();
+        return state == null ? BrowserChallengeCookies.Snapshot(CookieContainer, origin) : state.GetChallengeCookies(origin);
+    }
+
+    /// <summary>После ручной проверки обновляет cookie в прежнем Client, не меняя сохранённый аккаунт.</summary>
+    public void ApplyBrowserChallengeCookies(Uri origin, IReadOnlyList<Cookie> cookies)
+    {
+        ValidateChallengeOrigin(origin);
+        var state = GetBrowserSessionState();
+        if (state != null) state.ApplyChallengeCookies(origin, cookies);
+        else BrowserChallengeCookies.Replace(CookieContainer, origin, BrowserChallengeCookies.ValidateAndCopy(origin, cookies));
+    }
+
+    private void ValidateChallengeOrigin(Uri origin)
+    {
+        BrowserChallengeCookies.ValidateOrigin(origin);
+        // Пока ручное продолжение реализовано только для Jaomix. Новый провайдер подключается явно.
+        if (origin.IdnHost != "jaomix.ru" || MirrorRoute != null)
+            throw new InvalidOperationException("Ручная проверка для этого сайта или зеркала не поддерживается.");
+    }
+
     /// <summary>Cookie браузера для точного origin и пути; не раскрывает jar другим сайтам/зеркалам.</summary>
     public string GetBrowserCookie(Uri uri, string name) => GetBrowserSessionState()?.GetCookie(uri, name);
 
@@ -67,10 +92,11 @@ public class BookGetterConfig : IDisposable
 
     public TempFolder TempFolder { get; }
 
-    public BookGetterConfig(Options options, HttpClient client, CookieContainer cookieContainer, TempFolder tempFolder, ILogger logger)
+    public BookGetterConfig(Options options, HttpClient client, CookieContainer cookieContainer, TempFolder tempFolder, ILogger logger,
+        SiteRequestPolicy siteRequestPolicy = null)
     {
         Logger = logger;
-        _pacer = new RequestPacer(options);
+        _pacer = new RequestPacer(options, siteRequestPolicy);
         Client = client;
         DownloadDiagnostics.Register(client, logger);
         CookieContainer = cookieContainer;
@@ -86,10 +112,13 @@ public class BookGetterConfig : IDisposable
         TempFolder?.Dispose();
     }
 
-    public static BookGetterConfig GetDefault(Options options, ILogger logger, SiteMirrorRoute mirrorRoute = null, FullDiagnosticTrace fullTrace = null)
+    public static BookGetterConfig GetDefault(Options options, ILogger logger, SiteMirrorRoute mirrorRoute = null, FullDiagnosticTrace fullTrace = null,
+        SiteRequestPolicy siteRequestPolicy = null)
     {
-        var config = new BookGetterConfig(options, null, new CookieContainer(), TempFolderFactory.Create(options.TempPath), logger);
+        var config = new BookGetterConfig(options, null, new CookieContainer(), TempFolderFactory.Create(options.TempPath), logger, siteRequestPolicy);
         config.MirrorRoute = mirrorRoute;
+        if (mirrorRoute != null)
+            (siteRequestPolicy ?? SiteRequestPolicy.Shared).RegisterSiteAlias(mirrorRoute.CanonicalOrigin, mirrorRoute.MirrorOrigin);
         config._fullTrace = fullTrace;
         config.Client = config.CreateClientCore(initializeOptionalImages: true);
         return config;
@@ -137,7 +166,7 @@ public class BookGetterConfig : IDisposable
                 "text/html" or "application/xhtml+xml" or "application/json" or "text/json")
                 Interlocked.Increment(ref _mirrorMetadataResponses);
         }) { InnerHandler = transport };
-        var policyHandler = new RequestPolicyHandler(_pacer, Logger, transport);
+        var policyHandler = new RequestPolicyHandler(_pacer, Logger, transport, RequestTimeoutSettings.FromOptions(options));
 
         HttpMessageHandler pipeline = policyHandler;
         if (!string.IsNullOrWhiteSpace(options.Flare))
@@ -157,7 +186,9 @@ public class BookGetterConfig : IDisposable
 
         var client = new HttpClient(pipeline);
 
-        client.Timeout = TimeSpan.FromSeconds(options.Timeout);
+        // Внешний таймер HttpClient включает очередь и обрывает долгие файлы даже
+        // при постоянном прогрессе. Сетевые этапы ограничивает RequestPolicyHandler.
+        client.Timeout = Timeout.InfiniteTimeSpan;
         DownloadDiagnostics.Register(client, Logger);
 
         if (initializeOptionalImages)

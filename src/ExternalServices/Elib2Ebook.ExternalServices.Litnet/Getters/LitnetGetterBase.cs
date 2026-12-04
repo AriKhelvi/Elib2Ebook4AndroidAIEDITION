@@ -43,6 +43,7 @@ public abstract partial class LitnetGetterBase(BookGetterConfig config) : Getter
     private LitnetBookResponse _cachedBook;
     private bool _seriesLoaded;
     private Seria _cachedSeries;
+    private string[] _cachedGenres = [];
     private bool _coverLoaded;
     private TempFile _cachedCover;
 
@@ -443,6 +444,7 @@ public abstract partial class LitnetGetterBase(BookGetterConfig config) : Getter
             CoAuthors = GetCoAuthors(litnetBook),
             Annotation = GetAnnotation(litnetBook),
             Seria = includeSeries ? await GetSeria(uri, litnetBook) : null,
+            Genres = _cachedGenres,
             Lang = litnetBook.Lang
         };
 
@@ -464,6 +466,31 @@ public abstract partial class LitnetGetterBase(BookGetterConfig config) : Getter
         return _cachedSeries;
     }
 
+    private static string[] ReadGenres(HtmlDocument doc, Uri url)
+    {
+        // Подтверждено сохранённой карточкой Litnet 640815: Book.genre в JSON-LD.
+        // Читаем уже полученную страницу серии, без нового HTTP и без жанров рекомендаций.
+        foreach (var script in doc.DocumentNode.Descendants("script").Where(node =>
+                     node.GetAttributeValue("type", "").Equals("application/ld+json", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (script.InnerHtml.Length > 2 * 1024 * 1024) continue;
+            try
+            {
+                using var json = JsonDocument.Parse(script.InnerHtml);
+                var root = json.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("@type", out var type)
+                    || type.ValueKind != JsonValueKind.String || type.GetString() != "Book"
+                    || !root.TryGetProperty("url", out var location) || location.ValueKind != JsonValueKind.String
+                    || !Uri.TryCreate(location.GetString(), UriKind.Absolute, out var source)
+                    || !source.IdnHost.Equals(url.IdnHost, StringComparison.OrdinalIgnoreCase) || source.AbsolutePath != url.AbsolutePath
+                    || !root.TryGetProperty("genre", out var genres) || genres.ValueKind != JsonValueKind.String) continue;
+                return BookGenres.Normalize(genres.GetString().Split(',', StringSplitOptions.RemoveEmptyEntries));
+            }
+            catch (JsonException) { /* Необязательные метаданные не должны ломать книгу. */ }
+        }
+        return [];
+    }
+
     private async Task<Seria> GetSeriaCore(Uri url, LitnetBookResponse book)
     {
         // Серия — необязательные метаданные: не задерживаем книгу на пользовательские 1000+ секунд.
@@ -477,6 +504,7 @@ public abstract partial class LitnetGetterBase(BookGetterConfig config) : Getter
             response.EnsureDownloadSuccess();
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             var doc = stream.AsHtmlDoc();
+            _cachedGenres = ReadGenres(doc, url);
             var a = doc.QuerySelector("div.book-view-info-coll a[href*='sort=cycles']")
                 // В новой карточке подпись «Цикл» осталась, но старой обёртки больше нет.
                 ?? doc.QuerySelectorAll("span.meta-name")
@@ -666,6 +694,7 @@ public abstract partial class LitnetGetterBase(BookGetterConfig config) : Getter
         _cachedBook = null;
         _seriesLoaded = false;
         _cachedSeries = null;
+        _cachedGenres = [];
         _coverLoaded = false;
         _cachedCover?.Dispose();
         _cachedCover = null;
