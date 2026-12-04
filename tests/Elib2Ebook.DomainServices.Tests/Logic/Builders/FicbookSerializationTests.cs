@@ -77,13 +77,16 @@ public sealed class FicbookSerializationTests : IDisposable
     }
 
     [Theory]
-    [InlineData("fb2")]
-    [InlineData("epub")]
-    [InlineData("txt")]
-    public async Task ReaderTagsBecomeParagraphsAndSeparatorsInFinishedFile(string format)
+    [InlineData("fb2", "center")]
+    [InlineData("epub", "center")]
+    [InlineData("txt", "center")]
+    [InlineData("fb2", "right")]
+    [InlineData("epub", "right")]
+    [InlineData("txt", "right")]
+    public async Task ReaderTagsBecomeParagraphsAndSeparatorsInFinishedFile(string format, string alignment)
     {
-        // Структура из жалобы Ficbook 9495527; текст искусственный, книгу в тесты не копируем.
-        const string content = "<tab>Первый <герой> &amp; абзац\n<tab><center>***</center>\n"
+        // Структура из жалоб Ficbook 9495527 и 3593834; текст искусственный, книги в тесты не копируем.
+        var content = $"<tab>Первый <герой> &amp; абзац\n<tab><{alignment}>***</{alignment}>\n"
             + "<tab>Последний абзац\n<p>Буквально: &lt;center&gt;***&lt;/center&gt; &lt;tab&gt;</p>";
         using var book = new Book(new Uri("https://ficbook.net/readfic/test"))
         {
@@ -119,7 +122,7 @@ public sealed class FicbookSerializationTests : IDisposable
             using var stream = archive.Entries.Single(entry => entry.FullName.EndsWith("chapter-1.html")).Open();
             body = XDocument.Load(stream).Descendants(ns + "body").Single();
             var separator = Assert.Single(body.Descendants(ns + "div"),
-                node => (string)node.Attribute("style") == "text-align:center");
+                node => (string)node.Attribute("style") == "text-align:" + alignment);
             Assert.Equal("***", separator.Value);
         }
 
@@ -130,8 +133,10 @@ public sealed class FicbookSerializationTests : IDisposable
         Assert.Equal(2, readable.Split("***").Length - 1);
         Assert.Equal(1, readable.Split("<tab>").Length - 1);
         Assert.Equal(1, readable.Split("<center>").Length - 1);
+        Assert.DoesNotContain("<right>", readable);
+        Assert.DoesNotContain("</right>", readable);
         if (body != null)
-            Assert.DoesNotContain(body.Descendants(), node => node.Name.LocalName is "tab" or "center" or "герой");
+            Assert.DoesNotContain(body.Descendants(), node => node.Name.LocalName is "tab" or "center" or "right" or "герой");
         else
             Assert.Contains((await File.ReadAllLinesAsync(path)).Select(line => line.Trim()), line => line == "***");
     }

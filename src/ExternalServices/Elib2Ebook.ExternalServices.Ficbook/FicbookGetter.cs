@@ -111,7 +111,8 @@ public class FicbookGetter(BookGetterConfig config) : GetterBase(config)
             if (!part.TryGetProperty("part_title", out var partTitle) || partTitle.ValueKind != JsonValueKind.String)
                 throw InvalidApi("название главы");
             var name = WebUtility.HtmlDecode(partTitle.GetString()).Trim();
-            toc.Add(new FicbookPart(partId, orderNum, string.IsNullOrWhiteSpace(name) ? title : name));
+            toc.Add(new FicbookPart(partId, orderNum, string.IsNullOrWhiteSpace(name) ? title : name,
+                ReadOptionalComment(part, "comment_before"), ReadOptionalComment(part, "comment_after")));
         }
 
         if (toc.Count == 0)
@@ -133,9 +134,32 @@ public class FicbookGetter(BookGetterConfig config) : GetterBase(config)
             document.LoadHtml(content);
             if (string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(document.DocumentNode.InnerText)))
                 throw InvalidApi($"пустой текст главы {part.Id}");
-            result.Add(new Chapter { Title = part.Title, Content = content });
+            // Примечания уже получены вместе с оглавлением: новых запросов не требуется.
+            // Проверяем основной текст раньше, чтобы примечание не скрывало пустую главу.
+            var before = NoteHtml(part.Before, "Примечание перед главой");
+            var after = NoteHtml(part.After, "Примечание после главы");
+            result.Add(new Chapter
+            {
+                Title = part.Title,
+                Content = (before.Length == 0 ? "" : before + "<hr />") + content
+                    + (after.Length == 0 ? "" : "<hr />" + after)
+            });
         }
         return result;
+    }
+
+    private static string ReadOptionalComment(JsonElement part, string name) =>
+        part.TryGetProperty(name, out var comment) && comment.ValueKind == JsonValueKind.String
+            ? comment.GetString() : null;
+
+    private static string NoteHtml(string text, string title)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        var content = FicbookContent.ToHtml(text);
+        var document = new HtmlDocument();
+        document.LoadHtml(content);
+        if (string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(document.DocumentNode.InnerText))) return string.Empty;
+        return "<div><p><strong>" + title + "</strong></p>" + content + "</div>";
     }
 
     private async Task<JsonElement> ReadApi(string endpoint, object payload)
@@ -212,7 +236,7 @@ public class FicbookGetter(BookGetterConfig config) : GetterBase(config)
         throw new HttpRequestException("Ficbook: доступные серверы не ответили.");
     }
 
-    private sealed record FicbookPart(long Id, int Order, string Title);
+    private sealed record FicbookPart(long Id, int Order, string Title, string Before, string After);
 
     private sealed class ChallengeException(HttpStatusCode status) : HttpRequestException(
         "Ficbook вернул проверку безопасности Cloudflare (Cf-Mitigated: challenge). " +

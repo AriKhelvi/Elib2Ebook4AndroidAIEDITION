@@ -13,7 +13,7 @@ public static partial class FicbookContent
     {
         "p", "div", "span", "b", "strong", "i", "em", "u", "s", "strike", "del",
         "sub", "sup", "br", "hr", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6",
-        "ul", "ol", "li", "a", "footnote", "tab", "center"
+        "ul", "ol", "li", "a", "footnote", "tab", "center", "right"
     };
 
     // Токенизируем только цельные теги; неизвестные конструкции остаются буквальным текстом.
@@ -54,11 +54,11 @@ public static partial class FicbookContent
                 // не добавляет ещё один отступ; экранированное &lt;tab&gt; остаётся текстом.
                 if (!token.Groups["close"].Success) html.Append(Indent);
             }
-            else if (name == "center")
+            else if (name is "center" or "right")
             {
                 // EPUB сохраняет выравнивание; общий FB2-сборщик получает отдельный
                 // блок и сохраняет разделитель/текст. Атрибуты сервера не переносим.
-                html.Append(token.Groups["close"].Success ? "</div>\n" : "\n<div style=\"text-align:center\">");
+                html.Append(token.Groups["close"].Success ? "</div>\n" : $"\n<div style=\"text-align:{name}\">");
             }
             else if (name == "footnote")
             {
