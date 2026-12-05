@@ -28,6 +28,25 @@ public sealed class BoostyLinkedPostTests
         Assert.All(book.Chapters, chapter => Assert.Empty(chapter.Images));
     }
 
+    [Theory]
+    [InlineData("https://www.boosty.to")]
+    [InlineData("https://WWW.BOOSTY.TO")]
+    [InlineData("//www.boosty.to")]
+    public async Task WwwLinksUseCanonicalHostAndDoNotDuplicatePosts(string origin)
+    {
+        var graph = new Dictionary<Guid, string>
+        {
+            [A] = Page(A, "A", $"<a href='{origin}/test/posts/{B}?from=feed#chapter'>Глава</a>{Link(B)}"),
+            [B] = Page(B, "B", "Текст главы")
+        };
+        var requests = new List<Guid>();
+        using var getter = Getter(graph, requests, new Options { BoostyFollowPostLinks = true, NoImage = true });
+        using var book = await getter.Get(Url(A));
+
+        Assert.Equal(new[] { A, B }, requests);
+        Assert.Equal(new[] { "A", "B" }, book.Chapters.Select(chapter => chapter.Title));
+    }
+
     [Fact]
     public async Task DisabledOptionPreservesSinglePostEvenWithValidChapterLinks()
     {

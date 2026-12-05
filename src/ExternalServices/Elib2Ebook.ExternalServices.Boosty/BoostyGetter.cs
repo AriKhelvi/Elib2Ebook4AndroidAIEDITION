@@ -143,7 +143,8 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
     {
         if (!Uri.TryCreate(source, HtmlEntity.DeEntitize(href)?.Trim(), out var target)
             || target.Scheme != Uri.UriSchemeHttps || !target.IsDefaultPort || target.UserInfo.Length != 0
-            || !string.Equals(target.IdnHost, "boosty.to", StringComparison.OrdinalIgnoreCase)) return null;
+            || !(string.Equals(target.IdnHost, "boosty.to", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(target.IdnHost, "www.boosty.to", StringComparison.OrdinalIgnoreCase))) return null;
         var segments = target.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         return segments.Length == 3 && string.Equals(segments[0], author, StringComparison.OrdinalIgnoreCase)
             && segments[1] == "posts" && Guid.TryParse(segments[2], out var id) ? id : null;
