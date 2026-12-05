@@ -1,7 +1,9 @@
 using System.Net.Http.Json;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
@@ -24,6 +26,9 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
     private Uri _cachedPostUri;
     private HtmlDocument _cachedPost;
     private string _accessToken;
+    private static readonly Regex ChapterNumber = SequenceNumberPattern(@"глава|гл\.?|chapter|chap\.?|ch\.?");
+    private static readonly Regex VolumeNumber = SequenceNumberPattern(@"том|volume|vol\.?");
+    private static readonly Regex PartNumber = SequenceNumberPattern(@"часть|part|pt\.?");
 
     public override async Task Authorize()
     {
@@ -102,7 +107,7 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
         {
             Config.CancellationToken.ThrowIfCancellationRequested();
             var posts = Config.Options.BoostyFollowPostLinks
-                ? await CollectLinkedPosts(first, author)
+                ? OrderLinkedPosts(await CollectLinkedPosts(first, author))
                 : new List<ParsedPost> { first };
             foreach (var post in SliceToc(posts, value => value.Title))
             {
@@ -120,6 +125,49 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
     }
 
     private sealed record ParsedPost(Uri Url, Guid Id, string Title, HtmlDocument Content, IReadOnlyList<Guid> Links);
+
+    private static Regex SequenceNumberPattern(string markers)
+        => new($@"(?<![\p{{L}}\p{{N}}])(?:{markers})\s*(?:№|#)?\s*(?<number>[0-9]+(?:[.,][0-9]+)?)(?![\p{{L}}\p{{N}}])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    private static decimal? ReadSequenceNumber(Match match)
+    {
+        return match is { Success: true } && decimal.TryParse(match.Groups["number"].Value.Replace(',', '.'),
+            NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number) ? number : null;
+    }
+
+    private List<ParsedPost> OrderLinkedPosts(List<ParsedPost> posts)
+    {
+        var numbered = posts.Select((post, index) =>
+            {
+                var chapter = ChapterNumber.Match(post.Title);
+                var parts = PartNumber.Matches(post.Title).Cast<Match>().ToArray();
+                return new
+                {
+                    Post = post, Index = index, Chapter = ReadSequenceNumber(chapter),
+                    Volume = ReadSequenceNumber(VolumeNumber.Match(post.Title)),
+                    OuterPart = ReadSequenceNumber(parts.LastOrDefault(part => part.Index < chapter.Index)),
+                    ChapterPart = ReadSequenceNumber(parts.FirstOrDefault(part => part.Index > chapter.Index))
+                };
+            })
+            .Where(item => item.Chapter.HasValue).ToArray();
+        // Ссылки в оглавлении и «предыдущая глава» часто идут в обратном порядке.
+        // Сортируем числовые номера, а не названия/даты публикаций. Ненумерованные
+        // оглавление, предисловие и вставки остаются на своих местах; равные ключи стабильны.
+        // Неполные сведения о томах/внешних частях не превращаем в фиктивный «том 0»:
+        // если хотя бы один номер не указан, на этом уровне сравниваем только главы.
+        var useVolumes = numbered.Length > 0 && numbered.All(item => item.Volume.HasValue);
+        var useOuterParts = numbered.Length > 0 && numbered.All(item => item.OuterPart.HasValue);
+        var ordered = numbered.OrderBy(item => useVolumes ? item.Volume.Value : 0)
+            .ThenBy(item => useOuterParts ? item.OuterPart.Value : 0)
+            .ThenBy(item => item.Chapter).ThenBy(item => item.ChapterPart ?? 0).ToArray();
+        var result = new List<ParsedPost>(posts);
+        for (var i = 0; i < numbered.Length; i++) result[numbered[i].Index] = ordered[i].Post;
+        Config.Logger.LogDebug("Boosty: порядок связанных постов по номерам; нумерованных {Numbered}/{Total}; учтены тома={Volumes}, внешние части={OuterParts}; перестановка={Changed}. Ненумерованные посты сохранены на своих местах",
+            numbered.Length, posts.Count, useVolumes, useOuterParts,
+            !posts.Select(post => post.Id).SequenceEqual(result.Select(post => post.Id)));
+        return result;
+    }
 
     private static ParsedPost ParsePost(HtmlDocument source, Uri url, Guid postId, string author)
     {

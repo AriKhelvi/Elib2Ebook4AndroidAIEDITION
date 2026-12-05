@@ -184,6 +184,140 @@ public sealed class BoostyLinkedPostTests
         Assert.Contains("отдельный пост", error.Message);
     }
 
+    [Theory]
+    [InlineData("26|25|24", "24|25|26")]
+    [InlineData("1|10|2", "1|2|10")]
+    [InlineData("24|25|26", "24|25|26")]
+    [InlineData("26|25.5|25|25,25", "25|25,25|25.5|26")]
+    public async Task ChapterNumbersOrderLinkedPostsNaturallyAndKeepUnnumberedContentsFirst(string input, string expected)
+    {
+        static string Title(string number) => $"Ping-Понг! - демо Глава {number} ( 10 стр )";
+        var titles = new[] { "Ping-Понг" }.Concat(input.Split('|').Select(Title)).ToArray();
+        var requests = new List<Guid>();
+        using var getter = Getter(SequenceGraph(titles), requests, new Options { BoostyFollowPostLinks = true, NoImage = true });
+        using var book = await getter.Get(Url(A));
+
+        Assert.Equal(new[] { "Ping-Понг" }.Concat(expected.Split('|').Select(Title)), book.Chapters.Select(chapter => chapter.Title));
+        Assert.Equal("Ping-Понг", book.Title);
+        Assert.Equal(titles.Length, requests.Distinct().Count());
+        Assert.Equal(titles.Length, requests.Count); // Сортировка не повторяет запросы.
+    }
+
+    [Fact]
+    public async Task NumberedSeedParticipatesInOrderingInsteadOfPinningLatestChapterFirst()
+    {
+        var requests = new List<Guid>();
+        using var getter = Getter(SequenceGraph("Глава 26", "Глава 25", "Глава 24"), requests,
+            new Options { BoostyFollowPostLinks = true, NoImage = true });
+        using var book = await getter.Get(Url(A));
+
+        Assert.Equal(new[] { "Глава 24", "Глава 25", "Глава 26" }, book.Chapters.Select(chapter => chapter.Title));
+        Assert.Equal("Глава 26", book.Title); // Метаданные исходной ссылки не подменяем названием другой главы.
+    }
+
+    [Fact]
+    public async Task VolumeChapterAndPartNumbersDefineReadingOrder()
+    {
+        var titles = new[]
+        {
+            "Оглавление", "Том 2. Глава 1", "Том 1. Глава 25. Часть 2",
+            "Volume 1. Chapter 25. Part 1", "Том 1. Глава 24"
+        };
+        var requests = new List<Guid>();
+        using var getter = Getter(SequenceGraph(titles), requests, new Options { BoostyFollowPostLinks = true, NoImage = true });
+        using var book = await getter.Get(Url(A));
+
+        Assert.Equal(new[] { titles[0], titles[4], titles[3], titles[2], titles[1] }, book.Chapters.Select(chapter => chapter.Title));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PartBeforeChapterIsAnOuterPartRatherThanAChapterFragment(bool reverse)
+    {
+        var titles = new[] { "Часть 1. Глава 2", "Часть 2. Глава 1" };
+        var input = new[] { "Оглавление" }.Concat(reverse ? titles.Reverse() : titles).ToArray();
+        var requests = new List<Guid>();
+        using var getter = Getter(SequenceGraph(input), requests, new Options { BoostyFollowPostLinks = true, NoImage = true });
+        using var book = await getter.Get(Url(A));
+
+        Assert.Equal(new[] { "Оглавление" }.Concat(titles), book.Chapters.Select(chapter => chapter.Title));
+    }
+
+    [Fact]
+    public async Task OuterPartsAndChapterFragmentsAreSeparateOrderingLevels()
+    {
+        var titles = new[]
+        {
+            "Часть 2. Глава 1. Часть 1", "Часть 1. Глава 2. Часть 2", "Часть 1. Глава 2. Часть 1"
+        };
+        var requests = new List<Guid>();
+        using var getter = Getter(SequenceGraph(titles), requests, new Options { BoostyFollowPostLinks = true, NoImage = true });
+        using var book = await getter.Get(Url(A));
+
+        Assert.Equal(new[] { titles[2], titles[1], titles[0] }, book.Chapters.Select(chapter => chapter.Title));
+    }
+
+    [Theory]
+    [InlineData("Том 1. Глава 24", "Глава 25")]
+    [InlineData("Часть 1. Глава 24", "Глава 25")]
+    [InlineData("Том 1. Часть 1. Глава 24", "Том 1. Глава 25")]
+    public async Task IncompleteVolumeOrOuterPartInformationFallsBackToChapterNumbers(string earlier, string later)
+    {
+        var requests = new List<Guid>();
+        using var getter = Getter(SequenceGraph("Оглавление", later, earlier), requests,
+            new Options { BoostyFollowPostLinks = true, NoImage = true });
+        using var book = await getter.Get(Url(A));
+
+        Assert.Equal(new[] { "Оглавление", earlier, later }, book.Chapters.Select(chapter => chapter.Title));
+    }
+
+    [Fact]
+    public async Task EqualNumbersKeepSourceOrderAndPageCountsDoNotBecomeChapterNumbers()
+    {
+        var titles = new[]
+        {
+            "Предисловие (26 стр)", "Chapter 2: original", "Глава 2: дополнение",
+            "Вставка от 05.12.2026 (1 стр)", "Глава 1: начало"
+        };
+        var requests = new List<Guid>();
+        using var getter = Getter(SequenceGraph(titles), requests, new Options { BoostyFollowPostLinks = true, NoImage = true });
+        using var book = await getter.Get(Url(A));
+
+        Assert.Equal(new[] { titles[0], titles[4], titles[1], titles[3], titles[2] }, book.Chapters.Select(chapter => chapter.Title));
+    }
+
+    [Theory]
+    [InlineData("positions")]
+    [InlineData("names")]
+    [InlineData("tail")]
+    public async Task RangeIsAppliedAfterNumberedChaptersAreSorted(string mode)
+    {
+        var options = new Options { BoostyFollowPostLinks = true, NoImage = true };
+        if (mode == "positions") { options.Start = 2; options.End = 3; }
+        if (mode == "names") { options.StartName = "Глава 24"; options.EndName = "Глава 25"; }
+        if (mode == "tail") options.Start = -2;
+        var requests = new List<Guid>();
+        using var getter = Getter(SequenceGraph("Оглавление", "Глава 26", "Глава 25", "Глава 24"), requests, options);
+        using var book = await getter.Get(Url(A));
+
+        Assert.Equal(mode == "tail" ? new[] { "Глава 25", "Глава 26" } : new[] { "Глава 24", "Глава 25" },
+            book.Chapters.Select(chapter => chapter.Title));
+        Assert.Equal(mode == "tail" ? 3 : 2, options.SelectedChapterRange.First);
+        Assert.Equal(mode == "tail" ? "Глава 25" : "Глава 24", options.SelectedChapterRange.FirstTitle);
+        Assert.Equal(4, requests.Count);
+    }
+
+    private static Dictionary<Guid, string> SequenceGraph(params string[] titles)
+    {
+        var ids = Enumerable.Range(1, titles.Length).Select(number => Guid.Parse($"00000000-0000-0000-0000-{number:D12}")).ToArray();
+        return ids.Select((id, index) => new
+        {
+            Id = id,
+            Html = Page(id, titles[index], $"<p>Текст {index}</p>" + (index + 1 < ids.Length ? Link(ids[index + 1]) : ""))
+        }).ToDictionary(item => item.Id, item => item.Html);
+    }
+
     private static Dictionary<Guid, string> Graph() => new()
     {
         [A] = Page(A, "A", $"<p>Обновление</p>{Link(B)}{Link(C)}" +
