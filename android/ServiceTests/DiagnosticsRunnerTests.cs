@@ -60,7 +60,7 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Equal(1, books.SaveCalls);
         Assert.Equal(0, logs.SaveCalls);
         Assert.Equal("diagnostics", runner.Result.Folder);
-        Assert.StartsWith("E2E-diagnostics-", runner.Result.Name);
+        Assert.Matches(@"^E2E4A-0\.2\.1-dev\.test-\d{8}-\d{6}\.txt$", runner.Result.Name);
         Assert.Equal($"SD/Books/diagnostics/{runner.Result.Name}", runner.ResultLocation);
         Assert.False(books.CancellationWasRequested);
         Assert.Contains("# Итог:", books.Text);
@@ -76,7 +76,7 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Equal(1, books.SaveCalls);
         Assert.Equal(1, logs.SaveCalls);
         Assert.Equal(string.Empty, downloadLog.Folder);
-        Assert.StartsWith("E2E-download-log-", downloadLog.Name);
+        Assert.Matches(@"^E2E4A-0\.2\.1-dev\.test-\d{8}-\d{6}\.txt$", downloadLog.Name);
     }
 
     [Fact]

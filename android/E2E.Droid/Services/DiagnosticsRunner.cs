@@ -335,7 +335,7 @@ public sealed class DiagnosticsRunner(
         var lines = Header("журнал скачивания").Concat(downloads.Log)
             .Concat(downloads.StructuredReport)
             .Concat(StartupLog.FailedLines().Select(l => "# Предыдущий неудачный запуск: " + l));
-        return await SaveTextAsync($"E2E-download-log-{DateTime.Now:yyyyMMdd-HHmmss}.txt", lines);
+        return await SaveTextAsync(BuildInfo.LogFileName(platform.AppVersion), lines);
     }
 
     private async Task RunAsync(CancellationToken ct, bool allSites)
@@ -411,7 +411,7 @@ public sealed class DiagnosticsRunner(
         Line($"# Папка отчёта диагностики: {reportFolder}");
         try
         {
-            Result = await SaveTextAsync($"E2E-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt", ReportLines, storage, "diagnostics");
+            Result = await SaveTextAsync(BuildInfo.LogFileName(platform.AppVersion), ReportLines, storage, "diagnostics");
             if (Result == null) throw new IOException("хранилище не вернуло сохранённый файл");
             ResultLocation = $"{reportFolder}/{Result.Name}";
         }

@@ -110,7 +110,7 @@ public sealed class OwnerDiagnosticsService : IDisposable
             ct.ThrowIfCancellationRequested();
             staging = Path.Combine(_root, "exports", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(staging);
-            var name = $"E2E-PRIVATE-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.zip";
+            var name = BuildInfo.LogFileName(_platform?.AppVersion, ".zip");
             await WriteArchiveAsync(Path.Combine(staging, name), captures, ct);
             var saved = await _storage.SaveTreeAsync(staging, file =>
             {

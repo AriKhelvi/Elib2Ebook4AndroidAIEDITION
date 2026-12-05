@@ -9,7 +9,7 @@ public sealed class OwnerDiagnosticsServiceTests : IDisposable
     private const string Password = "synthetic-owner-password";
     private readonly string _root = Path.Combine(Path.GetTempPath(), "e2e-owner-trace-tests-" + Guid.NewGuid().ToString("N"));
     private readonly TestStorage _storage = new();
-    private OwnerDiagnosticsService Create() => new(_storage, password => password == Password, _root);
+    private OwnerDiagnosticsService Create() => new(_storage, password => password == Password, _root, new RateLimitFixture.Platform());
 
     [Fact]
     public async Task WrongPasswordNeverEnablesExportsOrClearsPrivateData()
@@ -74,8 +74,7 @@ public sealed class OwnerDiagnosticsServiceTests : IDisposable
 
         var file = await service.ExportAsync(Password);
 
-        Assert.StartsWith("E2E-PRIVATE-diagnostics-", file.Name);
-        Assert.EndsWith(".zip", file.Name);
+        Assert.Matches(@"^E2E4A-test-\d{8}-\d{6}\.zip$", file.Name);
         Assert.Equal("application/zip", file.Mime);
         Assert.Equal(0, _storage.ShareCalls);
         using var archive = new ZipArchive(new MemoryStream(_storage.ZipBytes));
