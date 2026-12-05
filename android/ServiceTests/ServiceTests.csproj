@@ -12,6 +12,7 @@
     <PackageReference Include="Microsoft.Extensions.FileProviders.Abstractions" Version="10.0.12" />
     <ProjectReference Include="../../src/Elib2Ebook.DomainServices/Elib2Ebook.DomainServices.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Litnet/Elib2Ebook.ExternalServices.Litnet.csproj" />
+    <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Litres/Elib2Ebook.ExternalServices.Litres.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.LibSocial/Elib2Ebook.ExternalServices.LibSocial.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.BooksYandex/Elib2Ebook.ExternalServices.BooksYandex.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Boosty/Elib2Ebook.ExternalServices.Boosty.csproj" />

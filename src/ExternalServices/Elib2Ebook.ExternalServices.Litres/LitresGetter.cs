@@ -535,6 +535,12 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
             return result;
         }
 
+        // FB3 сохраняет заголовки недоступных глав, заменяя их текст явным <clipped/>.
+        // Это штатный ознакомительный фрагмент, а не потеря текста при скачивании.
+        // Маркер возможен и в ответе маршрута полной книги: всегда предупреждаем о сокращении.
+        if (book.Content.QuerySelector("clipped") != null)
+            Config.Logger.LogWarning("ЛитРес: файл FB3 содержит отметки сокращения текста. Будет сохранён ознакомительный фрагмент; это не полная книга.");
+        var clippedPlaceholders = 0;
         foreach (var section in book.Content.QuerySelectorAll("section"))
         {
             Config.CancellationToken.ThrowIfCancellationRequested();
@@ -548,12 +554,25 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
                 Title = (section.GetTextBySelector("title") ?? title).ReplaceNewLine()
             };
 
+            var explicitlyClipped = section.QuerySelector("clipped") != null;
             section.RemoveNodes("title, note, clipped");
             chapter.Images = await GetImages(section, book);
-            chapter.Content = section.InnerHtml;
+            var empty = !chapter.Images.Any() && string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(section.InnerText));
+            // Пустые <p/> и неразрывные пробелы не должны обходить проверку полноты.
+            chapter.Content = empty ? string.Empty : section.InnerHtml;
+            if (explicitlyClipped && empty)
+            {
+                clippedPlaceholders++;
+                continue;
+            }
+            // Частично доступную главу сохраняем. Пустую главу без <clipped/> оставляем
+            // общей проверке полноты, чтобы настоящий сбой по-прежнему останавливал загрузку.
             result.Add(chapter);
         }
 
+        if (clippedPlaceholders > 0)
+            Config.Logger.LogDebug("ЛитРес: исключено пустых глав с отметкой clipped={Clipped}; доступных глав={Available}",
+                clippedPlaceholders, result.Count);
         return result;
     }
 
