@@ -55,22 +55,22 @@ public sealed class DiagnosticReservationTests : IDisposable
     }
 
     [Fact]
-    public async Task LostLogFolderAccessDoesNotCrashDiagnosticsOrKeepDownloadReservation()
+    public async Task LostBookFolderAccessDoesNotCrashDiagnosticsOrKeepDownloadReservation()
     {
         var books = new PermissionStorage();
         var logs = new PermissionStorage();
-        logs.Permission.SetException(new InvalidOperationException("Доступ к выбранной папке утрачен"));
+        books.Permission.SetException(new InvalidOperationException("Доступ к выбранной папке утрачен"));
         var toasts = new ToastService();
         var manager = new DownloadManager(null, books, null, null, toasts);
         var runner = new DiagnosticsRunner(null, books, null, manager, toasts, logs);
 
-        await runner.StartAsync();
-        await runner.StartAllSitesAsync();
+        await runner.StartAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await runner.StartAllSitesAsync().WaitAsync(TimeSpan.FromSeconds(3));
 
         Assert.False(runner.IsRunning);
         Assert.False(manager.IsBusy);
-        Assert.Equal(2, logs.Requests);
-        Assert.Equal(0, books.Requests);
+        Assert.Equal(0, logs.Requests);
+        Assert.Equal(2, books.Requests);
         Assert.All(toasts.Toasts, toast => Assert.Equal(ToastKind.Error, toast.Kind));
         Assert.True(manager.TryReserveDiagnostics(out var lease));
         lease.Dispose();

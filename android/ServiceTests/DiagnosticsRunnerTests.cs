@@ -45,6 +45,66 @@ public sealed class DiagnosticsRunnerTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task DiagnosticReportGoesToBooksSubfolderAndDownloadLogKeepsItsOwnFolder(bool allSites)
+    {
+        var books = new CapturingStorage { DestinationLabel = "SD/Books" };
+        var logs = new CapturingStorage { DestinationLabel = "Internal/Logs" };
+        var settings = new AppSettings();
+        var downloads = new DownloadManager(settings, books, _platform, null, _toasts);
+        var runner = new DiagnosticsRunner(settings, books, _platform, downloads, _toasts, logs);
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+
+        await InvokeAsync(runner, "RunAsync", stop.Token, allSites);
+
+        Assert.Equal(1, books.SaveCalls);
+        Assert.Equal(0, logs.SaveCalls);
+        Assert.Equal("diagnostics", runner.Result.Folder);
+        Assert.StartsWith("E2E-diagnostics-", runner.Result.Name);
+        Assert.Equal($"SD/Books/diagnostics/{runner.Result.Name}", runner.ResultLocation);
+        Assert.False(books.CancellationWasRequested);
+        Assert.Contains("# Итог:", books.Text);
+        Assert.Contains("Сценарий не завершён", books.Text);
+        if (allSites) Assert.Contains("# Итог по сайтам/примерам:", books.Text);
+        Assert.False(Directory.Exists(books.LastSourceDir));
+        Assert.Contains(_toasts.Toasts, toast => toast.Text.Contains(runner.ResultLocation));
+
+        var savedLocation = runner.ResultLocation;
+        books.DestinationLabel = "Other/Books";
+        Assert.Equal(savedLocation, runner.ResultLocation);
+        var downloadLog = await runner.SaveDownloadLogAsync();
+        Assert.Equal(1, books.SaveCalls);
+        Assert.Equal(1, logs.SaveCalls);
+        Assert.Equal(string.Empty, downloadLog.Folder);
+        Assert.StartsWith("E2E-download-log-", downloadLog.Name);
+    }
+
+    [Fact]
+    public async Task MissingBookFolderKeepsReportCopyableWithoutClaimingSaveOrUsingLogFolder()
+    {
+        var books = new CapturingStorage { SaveError = new IOException("SD unavailable") };
+        var logs = new CapturingStorage();
+        var settings = new AppSettings();
+        var downloads = new DownloadManager(settings, books, _platform, null, _toasts);
+        var runner = new DiagnosticsRunner(settings, books, _platform, downloads, _toasts, logs);
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+
+        await InvokeAsync(runner, "RunAsync", stop.Token, true);
+
+        Assert.Null(runner.Result);
+        Assert.Null(runner.ResultLocation);
+        Assert.Contains("diagnostics", runner.Summary);
+        Assert.Contains("не сохранился", runner.Summary);
+        Assert.Contains(runner.ReportLines, line => line.Contains("# Итог по сайтам/примерам:"));
+        Assert.Equal(0, logs.SaveCalls);
+        Assert.DoesNotContain(_toasts.Toasts, toast => toast.Kind == ToastKind.Success);
+        Assert.False(Directory.Exists(books.LastSourceDir));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task TlsRateLimitSkipsLaterBookOnMirrorButAllowsAnotherSite(bool alternativeTls)
     {
         using var fixture = RateLimitFixture.Use();
@@ -664,19 +724,26 @@ public sealed class DiagnosticsRunnerTests : IDisposable
 
     private sealed class CapturingStorage : ILogStorage
     {
-        public string DestinationLabel => "Тестовая папка";
+        public string DestinationLabel { get; set; } = "Тестовая папка";
         public string Text { get; private set; }
+        public int SaveCalls { get; private set; }
+        public string LastSourceDir { get; private set; }
+        public Exception SaveError { get; set; }
         public bool CancellationWasRequested { get; private set; }
         public Task<bool> WriteAccess { get; set; } = Task.FromResult(true);
 
         public async Task<IReadOnlyList<SavedFile>> SaveTreeAsync(string sourceDir, Func<SavedFile, SavedFile> decorate,
             CancellationToken cancellationToken = default, IProgress<StorageProgress> progress = null)
         {
+            SaveCalls++;
+            LastSourceDir = sourceDir;
             CancellationWasRequested = cancellationToken.IsCancellationRequested;
             cancellationToken.ThrowIfCancellationRequested();
-            var path = Assert.Single(Directory.EnumerateFiles(sourceDir, "*.txt"));
+            if (SaveError != null) throw SaveError;
+            var path = Assert.Single(Directory.EnumerateFiles(sourceDir, "*.txt", SearchOption.AllDirectories));
             Text = await File.ReadAllTextAsync(path, cancellationToken);
-            return [decorate(new SavedFile { Name = Path.GetFileName(path), Uri = "content://test/report", Size = new FileInfo(path).Length })];
+            return [decorate(new SavedFile { Name = Path.GetFileName(path), Uri = "content://test/report", Size = new FileInfo(path).Length,
+                Folder = Path.GetDirectoryName(Path.GetRelativePath(sourceDir, path))?.Replace('\\', '/') ?? string.Empty })];
         }
 
         public Task<bool> EnsureWriteAccessAsync() => WriteAccess;

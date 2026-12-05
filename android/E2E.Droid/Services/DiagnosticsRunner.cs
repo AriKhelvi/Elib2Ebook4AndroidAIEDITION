@@ -7,7 +7,7 @@
 // Зачем: проверить на настоящем телефоне или читалке то, что не проверить в облаке и на ПК, — сертификаты сайтов
 // в сети пользователя, обход блокировок по IP, встроенные корни на старом Android, сохранение файлов, фоновый
 // сервис, миниатюры. Пользователь нажимает одну кнопку, сценарий идёт в фоне (под foreground-сервисом), журнал
-// сохраняется файлом в папку загрузок приложения — его и присылают разработчикам.
+// сохраняется файлом в подпапку diagnostics папки книг — его и присылают разработчикам.
 //
 // Формат журнала: строки «#» — шапка и итог (в шапке — пометка для ИИ-агентов, см. BuildInfo.AgentNote),
 // «== N. шаг ==» — начало шага, «[ok]/[FAIL]/[warn]/[skip]» — проверки, «[i]» — сведения, «ядро |», «tls |» — строки
@@ -104,8 +104,11 @@ public sealed class DiagnosticsRunner(
     /// <summary>Итог последнего запуска; null — ещё не запускали.</summary>
     public string Summary { get; private set; }
 
-    /// <summary>Журнал, сохранённый в папку загрузок (для «Поделиться»); null — не сохранился.</summary>
+    /// <summary>Журнал в подпапке diagnostics папки книг (для «Поделиться»); null — не сохранился.</summary>
     public SavedFile Result { get; private set; }
+
+    /// <summary>Путь последнего отчёта; не меняется вслед за настройкой папки после сохранения.</summary>
+    public string ResultLocation { get; private set; }
 
     public IReadOnlyList<string> Log
     {
@@ -199,9 +202,9 @@ public sealed class DiagnosticsRunner(
 
             try
             {
-                if (!await logStorage.EnsureWriteAccessAsync())
+                if (!await storage.EnsureWriteAccessAsync())
                 {
-                    toasts.Show("Без доступа к памяти журнал некуда сохранить", ToastKind.Error);
+                    toasts.Show("Нет доступа к папке книг для сохранения диагностики. Выберите доступную папку в настройках", ToastKind.Error);
                     return;
                 }
             }
@@ -231,6 +234,7 @@ public sealed class DiagnosticsRunner(
             _coverMime = null;
             Summary = null;
             Result = null;
+            ResultLocation = null;
             Status = "Запускаю…";
             _cts = new CancellationTokenSource();
             _fullTrace = ownerDiagnostics?.Capture;
@@ -307,6 +311,7 @@ public sealed class DiagnosticsRunner(
                         _logTruncated = _completed = false;
                         Summary = Status = null;
                         Result = null;
+                        ResultLocation = null;
                     }
                 })) return false;
             error = null;
@@ -402,18 +407,21 @@ public sealed class DiagnosticsRunner(
 
         Status = "Сохраняю журнал…";
         Changed?.Invoke();
+        var reportFolder = $"{storage.DestinationLabel}/diagnostics";
+        Line($"# Папка отчёта диагностики: {reportFolder}");
         try
         {
-            Result = await SaveTextAsync($"E2E-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt", ReportLines);
+            Result = await SaveTextAsync($"E2E-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt", ReportLines, storage, "diagnostics");
             if (Result == null) throw new IOException("хранилище не вернуло сохранённый файл");
+            ResultLocation = $"{reportFolder}/{Result.Name}";
         }
         catch (Exception ex)
         {
-            Summary += $". Журнал не сохранился в папку ({ex.Message}) — скопируйте его кнопкой";
+            Summary += $". Журнал не сохранился в «{reportFolder}» ({LogText.Clean(ex.Message)}) — скопируйте его кнопкой";
         }
 
         Status = ct.IsCancellationRequested ? "Остановлено" : "Готово";
-        var where = Result != null ? $"Журнал: {logStorage.DestinationLabel}/{Result.Name}" : "Журнал можно скопировать в настройках";
+        var where = Result != null ? $"Журнал: {ResultLocation}" : "Журнал можно скопировать в настройках";
         var siteErrors = allSites ? SiteResults.Count(site => site.Status == SiteDiagnosticStatus.Error) : 0;
         var siteIssues = allSites ? SiteResults.Count(site => site.Status is not (SiteDiagnosticStatus.Ok or SiteDiagnosticStatus.Error)) : 0;
         var failures = _failed + siteErrors;
@@ -1249,16 +1257,20 @@ public sealed class DiagnosticsRunner(
             : "задан (не разобрать)";
     }
 
-    private async Task<SavedFile> SaveTextAsync(string fileName, IEnumerable<string> lines)
+    private async Task<SavedFile> SaveTextAsync(string fileName, IEnumerable<string> lines, IBookStorage destination = null, string subfolder = "")
     {
-        if (!await logStorage.EnsureWriteAccessAsync())
-            throw new InvalidOperationException("Нет доступа к папке журналов. Разрешите запись или выберите папку в «Отладке».");
+        destination ??= logStorage;
+        if (!await destination.EnsureWriteAccessAsync())
+            throw new InvalidOperationException(ReferenceEquals(destination, storage)
+                ? "Нет доступа к папке книг. Разрешите запись или выберите доступную папку в настройках."
+                : "Нет доступа к папке журналов. Разрешите запись или выберите папку в «Отладке».");
         var dir = Path.Combine(TemporaryWorkspace.DiagnosticsDirectory, "out-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
+        var output = Path.Combine(dir, subfolder);
         try
         {
-            await File.WriteAllLinesAsync(Path.Combine(dir, fileName), LogText.CleanLines(lines), new UTF8Encoding(false));
-            var saved = await logStorage.SaveTreeAsync(dir, f =>
+            Directory.CreateDirectory(output);
+            await File.WriteAllLinesAsync(Path.Combine(output, fileName), LogText.CleanLines(lines), new UTF8Encoding(false));
+            var saved = await destination.SaveTreeAsync(dir, f =>
             {
                 f.BookTitle = Path.GetFileNameWithoutExtension(fileName);
                 return f;

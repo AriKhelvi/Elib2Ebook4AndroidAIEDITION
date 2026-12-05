@@ -348,7 +348,7 @@
                         Запросит до 10 глав: пробную текстовую книгу, Rulate и Bllate (100–101), Litmarket и RanobeLib.
                         Некоторые сайты возвращают весь текст одним ответом.
                         Потребуется интернет. Через 3 минуты пример отменяется; завершение обработки может занять время. Временные книги удаляются.
-                        Идёт в фоне — приложение можно свернуть. Файл отчёта сохранится в «@LogStorage.DestinationLabel».
+                        Идёт в фоне — приложение можно свернуть. Отчёты обеих проверок автоматически сохраняются в «@(Storage.DestinationLabel)/diagnostics», в том числе после остановки.
                     </p>
                     <div class="text-field">
                         <label class="text-field-label" for="debug-url">Пробная книга</label>
@@ -395,11 +395,11 @@
 
                     @if (!Diagnostics.IsRunning && Diagnostics.Summary != null)
                     {
-                        <p class="supporting-text flush">@Diagnostics.Summary@(Diagnostics.Result != null ? $". Файл: {Diagnostics.Result.Name}" : "")</p>
+                        <p class="supporting-text flush">@Diagnostics.Summary@(Diagnostics.Result != null ? $". Файл: {Diagnostics.ResultLocation}" : "")</p>
                         <div class="card-actions compact">
                             @if (Diagnostics.Result != null)
                             {
-                                <button type="button" class="btn btn-tonal" @onclick="() => LogStorage.Share([Diagnostics.Result])"><Icon Name="share" Size="18" />Поделиться журналом</button>
+                                <button type="button" class="btn btn-tonal" @onclick="() => Storage.Share([Diagnostics.Result])"><Icon Name="share" Size="18" />Поделиться журналом</button>
                             }
                             <button type="button" class="btn btn-text" @onclick="CopyDiagnostics"><Icon Name="copy" Size="18" />Скопировать</button>
                         </div>
