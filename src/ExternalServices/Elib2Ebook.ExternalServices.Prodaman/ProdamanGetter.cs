@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
@@ -14,20 +15,13 @@ public class ProdamanGetter : GetterBase
 {
     public ProdamanGetter(BookGetterConfig config) : base(config)
     {
-        InitMap();
     }
 
     protected override Uri SystemUrl => new("https://prodaman.ru/");
 
-    private static readonly Dictionary<int, char> Map = new();
-
-    private static void Append(string str, int start)
-    {
-        for (var i = 0; i < str.Length; i++)
-        {
-            Map[start + i] = str[i];
-        }
-    }
+    // Конструкторы вызываются параллельно даже при распознавании других сайтов.
+    // Публикуем таблицу только после заполнения и больше её не изменяем.
+    private static readonly FrozenDictionary<int, char> Map = CreateMap();
 
     /// <summary>
     /// Авторизация в системе
@@ -59,8 +53,14 @@ public class ProdamanGetter : GetterBase
     }
 
     // MAAAAAAGIC!!!
-    private static void InitMap()
+    private static FrozenDictionary<int, char> CreateMap()
     {
+        var map = new Dictionary<int, char>();
+        void Append(string str, int start)
+        {
+            for (var i = 0; i < str.Length; i++) map[start + i] = str[i];
+        }
+
         Append("ЕКЦДНСИПТЬЧЖФ", 0x02CB);
         Append("ЗЭЯГЛЙОЮУХРМЩ", 0x02DE);
         Append("е", 0x02EC);
@@ -119,6 +119,7 @@ public class ProdamanGetter : GetterBase
         Append("л", 0x25CB);
         Append("гч", 0x25CD);
         Append("нх,ьтзщядвусцшкмеэр.бл", 0x25D0);
+        return map.ToFrozenDictionary();
     }
 
     public override async Task<Book> Get(Uri url)
