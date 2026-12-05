@@ -70,6 +70,8 @@ public sealed class DownloadRequest
     /// <summary>«Скачать без картинок» (--no-image). Для CBZ не применяется — там нужны именно картинки.</summary>
     public bool NoImage { get; init; }
     public bool BoostyFollowPostLinks { get; init; }
+    /// <summary>Версии выбраны явно: аудио скачивается отдельным ZIP, не дублируется в дополнениях текста.</summary>
+    public bool SeparateEditions { get; init; }
 
     internal static bool IsBoostyPost(string url)
     {
@@ -99,6 +101,7 @@ public sealed class DownloadRequest
             Urls = [record.Url], Formats = formats.Count > 0 ? formats : [FormatSupport.ForUrl(record.Url, textFormat)],
             NoImage = record.NoImage,
             BoostyFollowPostLinks = record.BoostyFollowPostLinks,
+            SeparateEditions = record.SeparateEditions,
             AccountIdByHost = record.AccountId == null ? null : new Dictionary<string, string> { [host] = record.AccountId },
             AccountHostByUrl = record.AccountId == null ? null : new Dictionary<string, string> { [record.Url] = host },
             Start = record.Start, End = record.End, StartName = record.StartName, EndName = record.EndName
@@ -885,6 +888,8 @@ public sealed class DownloadManager(
             .Where(t => t.HasValue)
             .Select(t => t!.Value)
             .ToList();
+        var separateEditions = request.SeparateEditions && BookEditionService.CanLookup(request.CanonicalUrl(url));
+        if (separateEditions) additionalTypes.RemoveAll(type => type == AdditionalTypeEnum.Audio);
 
         var options = new Options
         {
@@ -909,7 +914,7 @@ public sealed class DownloadManager(
             StartName = NullIfEmpty(request.StartName),
             EndName = NullIfEmpty(request.EndName),
             Cover = settings.Cover,
-            Additional = settings.Additional,
+            Additional = settings.Additional && (!separateEditions || additionalTypes.Count > 0),
             AdditionalTypes = additionalTypes,
             BookNamePattern = settings.BookNamePattern,
             ChapterCachePath = Path.Combine(FileSystem.AppDataDirectory, "chapter-cache", accountKey ?? string.Empty),
@@ -981,6 +986,7 @@ public sealed class DownloadManager(
             AccountSnapshots = accounts, CapturedLitnet = captured, MirrorByUrl = mirrors,
             NoImage = request.NoImage, Start = request.Start, End = request.End,
             BoostyFollowPostLinks = request.BoostyFollowPostLinks,
+            SeparateEditions = request.SeparateEditions,
             StartName = request.StartName, EndName = request.EndName
         };
     }
@@ -991,6 +997,7 @@ public sealed class DownloadManager(
         Formats = request.FormatsFor(url).ToList(),
         NoImage = request.NoImage,
         BoostyFollowPostLinks = request.BoostyFollowPostLinks && IsBoostyPostUrl(request, url),
+        SeparateEditions = request.SeparateEditions && BookEditionService.CanLookup(request.CanonicalUrl(url)),
         AccountId = request.MirrorByUrl?.GetValueOrDefault(url)?.TrustCredentials == false ? null
             : request.AccountSnapshots?.GetValueOrDefault(request.AccountHostFor(url))?.Id,
         AccountHost = request.AccountHostFor(url),

@@ -10,6 +10,7 @@ namespace E2E.Droid.Services;
 public sealed class FormState
 {
     public string Urls { get; set; } = string.Empty;
+    public bool SeparateEditions { get; set; }
     public bool ShowRange { get; set; }
     public bool RangeByName { get; set; }
     public string StartNum { get; set; } = string.Empty;

@@ -53,6 +53,7 @@ public sealed class BookRecord
 
     public bool NoImage { get; set; }
     public bool BoostyFollowPostLinks { get; set; }
+    public bool SeparateEditions { get; set; }
 
     /// <summary>Только внутренний идентификатор; данные входа остаются в SecureStorage.</summary>
     public string AccountId { get; set; }

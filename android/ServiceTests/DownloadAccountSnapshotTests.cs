@@ -1,12 +1,46 @@
 using System.Reflection;
 using System.Text.Json;
 using E2E.Droid.Services;
+using Elib2Ebook.Domain.Book;
 using Elib2Ebook.DomainServices.Configs;
 
 namespace ServiceTests;
 
 public sealed class DownloadAccountSnapshotTests
 {
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ExplicitEditionsDoNotDownloadAudioTwiceAndRememberChoiceForRetry(bool separate, bool images)
+    {
+        using var fixture = new Fixture();
+        var settings = new AppSettings { Additional = true, AdditionalTypes = images ? ["audio", "images"] : ["audio"] };
+        const string text = "https://books.yandex.ru/books/Text123";
+        const string audio = "https://books.yandex.ru/audiobooks/Audio123";
+        const string other = "https://author.today/work/123";
+        var request = await fixture.Manager.CaptureAccountsAsync(new DownloadRequest
+        {
+            Urls = [text, audio, other], Formats = ["epub"], SeparateEditions = separate
+        });
+        var textOptions = fixture.Options(request, text);
+        Assert.Equal(!separate, textOptions.AdditionalTypes.Contains(AdditionalTypeEnum.Audio));
+        Assert.Equal(images, textOptions.AdditionalTypes.Contains(AdditionalTypeEnum.Images));
+        Assert.Equal(!separate || images, textOptions.Additional);
+        var audioOptions = fixture.Options(request, audio);
+        Assert.Equal(new[] { FormatSupport.AudioZip }, audioOptions.Format);
+        Assert.True(audioOptions.AllowAudioDownload);
+        Assert.Contains(AdditionalTypeEnum.Audio, fixture.Options(request, other).AdditionalTypes);
+
+        var create = typeof(DownloadManager).GetMethod("NewRecord", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var record = (BookRecord)create.Invoke(null, [text, request])!;
+        var restored = JsonSerializer.Deserialize<BookRecord>(JsonSerializer.Serialize(record))!;
+        var retry = await fixture.Manager.CaptureAccountsAsync(DownloadRequest.FromHistory(restored, "fb2"));
+        Assert.Equal(separate, retry.SeparateEditions);
+        Assert.Equal(!separate, fixture.Options(retry, text).AdditionalTypes.Contains(AdditionalTypeEnum.Audio));
+        Assert.False(((BookRecord)create.Invoke(null, [other, request])!).SeparateEditions);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

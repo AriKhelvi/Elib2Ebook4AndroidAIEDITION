@@ -2,6 +2,8 @@
    [AI-EDITION] Сгенерировано ИИ (Claude, Anthropic) под присмотром человека. Стабильность не гарантируется — см. android/README.md. *@
 @page "/"
 @implements IDisposable
+@using Elib2Ebook.Domain.Book
+@using Elib2Ebook.DomainServices.Getters
 @inject DownloadManager Downloads
 @inject AppSettings Settings
 @inject FormState Form
@@ -180,6 +182,9 @@
     }
     else
     {
+        <BookEditionsPicker @ref="_editionsPicker" Url="@EditionLookupUrl" Disabled="@_starting"
+                            Selected="UseEditions" BusyChanged="OnEditionsBusyChanged" />
+
         <!-- Формат -->
         <section class="section" aria-label="Формат">
             <h2 class="section-label">Формат</h2>
@@ -200,6 +205,10 @@
                 }
             </div>
             <p class="supporting-text flush">@FormatHint</p>
+            @if (HasTextAndAudio)
+            {
+                <p class="supporting-text flush">Этот формат применяется к текстовой книге. Аудиоверсия сохранится отдельно в ZIP с треками.</p>
+            }
         </section>
 
         <p class="supporting-text">Сохранённый аккаунт сайта используется автоматически. <a href="/sites">Входы и аккаунты — в «Сайтах»</a>.</p>
@@ -282,7 +291,7 @@
 
         <!-- Скачать -->
         <div class="stack">
-            <button type="button" class="btn btn-filled btn-block" disabled="@_starting" @onclick="Start">
+            <button type="button" class="btn btn-filled btn-block" disabled="@(_starting || _findingEditions)" @onclick="Start">
                 <Icon Name="download" Size="18" />Скачать
             </button>
             <p class="hint-row"><Icon Name="folder" Size="16" />Сохраняется в «@Storage.DestinationLabel»</p>
@@ -372,6 +381,47 @@
 
     private int UrlRows => Math.Clamp((Form.Urls ?? string.Empty).Count(c => c == '\n') + 1, 1, 6);
 
+    private BookEditionsPicker _editionsPicker;
+    private bool _findingEditions;
+    private string EditionLookupUrl
+    {
+        get
+        {
+            var urls = Formatting.ParseUrls(Form.Urls);
+            return urls.Count == 1 && BookEditionService.CanLookup(urls[0]) ? urls[0] : null;
+        }
+    }
+
+    private bool HasTextAndAudio
+    {
+        get
+        {
+            var urls = Formatting.ParseUrls(Form.Urls);
+            return urls.Any(FormatSupport.IsAudio) && urls.Any(url => !FormatSupport.IsAudio(url));
+        }
+    }
+
+    private void OnEditionsBusyChanged(bool busy) => _findingEditions = busy;
+
+    private async Task UseEditions(IReadOnlyList<BookEdition> editions)
+    {
+        if (_starting || Downloads.IsRunning || editions.Count == 0) return;
+        var textFormat = _manual && FormatSupport.TextFormats.Contains(_format) ? _format : null;
+        var urls = editions.OrderBy(edition => edition.Kind == BookContentKind.Audio ? 1 : 0)
+            .Select(edition => edition.Url.AbsoluteUri).Distinct(StringComparer.Ordinal).ToArray();
+        var selectedUrls = string.Join('\n', urls);
+        Form.Urls = selectedUrls;
+        await OnUrlsChanged();
+        if (Form.Urls != selectedUrls) return;
+        Form.SeparateEditions = true;
+        // Канонизация ссылки и добавление аудиоверсии не отменяют ручной выбор EPUB/FB2/TXT.
+        if (textFormat != null && !_audio && !_comic)
+        {
+            _format = textFormat;
+            _manual = true;
+        }
+    }
+
     private string CurrentHost => Uri.TryCreate(Formatting.ParseUrls(Form.Urls).FirstOrDefault(), UriKind.Absolute, out var uri)
         ? GetterResolver.CredentialHost(uri) : null;
 
@@ -442,7 +492,13 @@
         }
     }
 
-    private Task OnUrlsChanged() => CheckSite();
+    private async Task OnUrlsChanged()
+    {
+        Form.SeparateEditions = false;
+        if (_editionsPicker != null) await _editionsPicker.ResetAsync();
+        _findingEditions = false;
+        await CheckSite();
+    }
 
     private async Task Paste()
     {
@@ -461,7 +517,7 @@
     private async Task ClearUrls()
     {
         Form.Urls = string.Empty;
-        await CheckSite();
+        await OnUrlsChanged();
     }
 
     /// <summary>
@@ -513,7 +569,7 @@
 
     private async Task Start()
     {
-        if (_starting || Downloads.IsRunning)
+        if (_starting || _findingEditions || Downloads.IsRunning)
         {
             return;
         }
@@ -587,6 +643,7 @@
                 : FormatSupport.ForUrl(u, Settings.TextFormat)),
             // Для CBZ «без картинок» не применяется (см. DownloadManager.BuildOptions) — архив вышел бы пустым
             NoImage = !Settings.Images,
+            SeparateEditions = Form.SeparateEditions,
             BoostyFollowPostLinks = Settings.BoostyFollowPostLinks,
             Start = start,
             End = end,

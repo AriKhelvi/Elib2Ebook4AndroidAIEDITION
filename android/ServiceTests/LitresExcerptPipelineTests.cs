@@ -102,7 +102,7 @@ public sealed class LitresExcerptPipelineTests
     private static void AssertExplicitExcerptWarning(Fixture fixture)
     {
         // Предупреждение публичного endpoint может присутствовать отдельно; FB3 сообщает о сокращении один раз.
-        var warning = Assert.Single(fixture.Warnings.Where(value => value.Contains("не полная книга", StringComparison.Ordinal)));
+        var warning = Assert.Single(fixture.Warnings, value => value.Contains("не полная книга", StringComparison.Ordinal));
         Assert.Contains("ознакомительный фрагмент", warning);
     }
 

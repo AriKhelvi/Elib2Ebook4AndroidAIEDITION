@@ -33,6 +33,7 @@ public sealed class BookActions(
         if (started)
         {
             form.Urls = record.Url;
+            form.SeparateEditions = record.SeparateEditions;
         }
 
         return started;

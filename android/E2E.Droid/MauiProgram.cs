@@ -45,6 +45,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<JaomixChallengeService>();
         builder.Services.AddSingleton<MirrorStore>();
         builder.Services.AddSingleton<MirrorProbeService>();
+        builder.Services.AddSingleton<BookEditionService>();
         builder.Services.AddSingleton<LitnetAuthService>(services => new LitnetAuthService(
             services.GetRequiredService<ISecureStorage>(), services.GetRequiredService<IPreferences>(),
             services.GetRequiredService<ILitnetAuthorizationBrowser>(),
