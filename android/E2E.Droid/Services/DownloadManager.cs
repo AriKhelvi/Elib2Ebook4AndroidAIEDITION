@@ -69,6 +69,17 @@ public sealed class DownloadRequest
 
     /// <summary>«Скачать без картинок» (--no-image). Для CBZ не применяется — там нужны именно картинки.</summary>
     public bool NoImage { get; init; }
+    public bool BoostyFollowPostLinks { get; init; }
+
+    internal static bool IsBoostyPost(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        uri = SiteMirrorRegistry.Shared.Canonicalize(uri);
+        var path = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && string.IsNullOrEmpty(uri.UserInfo)
+            && (uri.IdnHost == "boosty.to" || uri.IdnHost == "www.boosty.to")
+            && path.Length == 3 && path[1] == "posts" && Guid.TryParse(path[2], out _);
+    }
 
     /// <summary>Диапазон глав по номерам (--start/--end); отрицательные числа считаются с конца.</summary>
     public int? Start { get; init; }
@@ -87,6 +98,7 @@ public sealed class DownloadRequest
         {
             Urls = [record.Url], Formats = formats.Count > 0 ? formats : [FormatSupport.ForUrl(record.Url, textFormat)],
             NoImage = record.NoImage,
+            BoostyFollowPostLinks = record.BoostyFollowPostLinks,
             AccountIdByHost = record.AccountId == null ? null : new Dictionary<string, string> { [host] = record.AccountId },
             AccountHostByUrl = record.AccountId == null ? null : new Dictionary<string, string> { [record.Url] = host },
             Start = record.Start, End = record.End, StartName = record.StartName, EndName = record.EndName
@@ -551,7 +563,7 @@ public sealed class DownloadManager(
                         options.ChapterCachePath, logger, ct);
                 DebugLine(job, $"Параметры ядра: формат {string.Join(",", options.Format)}, главы {options.Start?.ToString() ?? "-"}..{options.End?.ToString() ?? "-"}" +
                                $" ({options.StartName ?? "-"}..{options.EndName ?? "-"}), без картинок {options.NoImage}, обложка {options.Cover}, " +
-                               $"доп. файлы {options.Additional} [{string.Join(",", options.AdditionalTypes ?? [])}], таймаут {options.Timeout} с, " +
+                               $"доп. файлы {options.Additional} [{string.Join(",", options.AdditionalTypes ?? [])}], связанные посты Boosty {options.BoostyFollowPostLinks}, таймаут {options.Timeout} с, " +
                                $"режим задержки {options.DelayMode}, своя задержка {options.CustomDelaySeconds} с, прокси {DiagnosticsRunner.MaskProxy(options.Proxy)}, логин {(options.Login != null ? "задан" : "нет")}");
                 DebugLine(job, $"Способ входа: {(options.LitnetSessionProvider != null ? "браузер Litnet" : options.SiteSession?.Kind ?? (options.Login != null ? "логин и пароль" : "без входа"))}; " +
                     $"аккаунт зафиксирован на старте: {request.AccountSnapshots?.ContainsKey(request.AccountHostFor(url)) == true}");
@@ -871,6 +883,7 @@ public sealed class DownloadManager(
             DelayMode = settings.DelayMode,
             CustomDelaySeconds = settings.CustomDelaySeconds,
             NoImage = request.NoImage && !request.FormatsFor(url).Contains("cbz"),
+            BoostyFollowPostLinks = request.BoostyFollowPostLinks && IsBoostyPostUrl(request, url),
             Start = request.Start,
             End = request.End,
             StartName = NullIfEmpty(request.StartName),
@@ -947,6 +960,7 @@ public sealed class DownloadManager(
             AccountHostByUrl = accountHosts,
             AccountSnapshots = accounts, CapturedLitnet = captured, MirrorByUrl = mirrors,
             NoImage = request.NoImage, Start = request.Start, End = request.End,
+            BoostyFollowPostLinks = request.BoostyFollowPostLinks,
             StartName = request.StartName, EndName = request.EndName
         };
     }
@@ -956,11 +970,15 @@ public sealed class DownloadManager(
         Url = url,
         Formats = request.FormatsFor(url).ToList(),
         NoImage = request.NoImage,
+        BoostyFollowPostLinks = request.BoostyFollowPostLinks && IsBoostyPostUrl(request, url),
         AccountId = request.MirrorByUrl?.GetValueOrDefault(url)?.TrustCredentials == false ? null
             : request.AccountSnapshots?.GetValueOrDefault(request.AccountHostFor(url))?.Id,
         AccountHost = request.AccountHostFor(url),
         Start = request.Start, End = request.End, StartName = request.StartName, EndName = request.EndName
     };
+
+    private static bool IsBoostyPostUrl(DownloadRequest request, string url)
+        => DownloadRequest.IsBoostyPost(request.CanonicalUrl(url));
 
     /// <summary>Сведения о скачанной книге — из того, что вернуло ядро.</summary>
     private void FillRecord(BookRecord record, BookInfo info)

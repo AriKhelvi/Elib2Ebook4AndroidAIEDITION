@@ -7,6 +7,42 @@ namespace ServiceTests;
 
 public sealed class DownloadAccountSnapshotTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BoostyLinkedPostsChoiceSurvivesCaptureAndHistoryWithoutAffectingOtherSites(bool enabled)
+    {
+        using var fixture = new Fixture();
+        const string post = "https://boosty.to/test/posts/f25f267e-97ba-4f1d-ade0-c7b69d485c70";
+        const string other = "https://litres.ru/book/1";
+        var settings = new AppSettings();
+        Assert.False(settings.BoostyFollowPostLinks);
+        settings.BoostyFollowPostLinks = enabled;
+        var request = await fixture.Manager.CaptureAccountsAsync(new DownloadRequest
+        {
+            Urls = [post, other], Formats = ["epub"], BoostyFollowPostLinks = settings.BoostyFollowPostLinks
+        });
+        settings.BoostyFollowPostLinks = !enabled;
+        Assert.Equal(enabled, fixture.Options(request, post).BoostyFollowPostLinks);
+        Assert.False(fixture.Options(request, other).BoostyFollowPostLinks);
+
+        var create = typeof(DownloadManager).GetMethod("NewRecord", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var record = (BookRecord)create.Invoke(null, [post, request])!;
+        var restored = JsonSerializer.Deserialize<BookRecord>(JsonSerializer.Serialize(record))!;
+        var retry = await fixture.Manager.CaptureAccountsAsync(DownloadRequest.FromHistory(restored, "fb2"));
+        Assert.Equal(enabled, fixture.Options(retry, post).BoostyFollowPostLinks);
+        Assert.False(((BookRecord)create.Invoke(null, [other, request])!).BoostyFollowPostLinks);
+        Assert.False(DownloadRequest.FromHistory(new BookRecord { Url = post }, "epub").BoostyFollowPostLinks);
+    }
+
+    [Theory]
+    [InlineData("https://boosty.to/test/posts/f25f267e-97ba-4f1d-ade0-c7b69d485c70?share=1#text", true)]
+    [InlineData("https://boosty.to/test", false)]
+    [InlineData("https://boosty.to.attacker.test/test/posts/f25f267e-97ba-4f1d-ade0-c7b69d485c70", false)]
+    [InlineData("https://boosty.to/test/posts/not-a-post", false)]
+    public void LinkedPostsOptionOnlyAppliesToBoostyPostLinks(string url, bool expected)
+        => Assert.Equal(expected, DownloadRequest.IsBoostyPost(url));
+
     [Fact]
     public async Task MirrorChoiceIsFrozenAndAnonymousMirrorNeverReceivesAccount()
     {

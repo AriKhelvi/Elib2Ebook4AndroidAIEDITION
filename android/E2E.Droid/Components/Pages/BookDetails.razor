@@ -114,7 +114,7 @@
                     <span class="list-item-leading"><Icon Name="download" /></span>
                     <span class="list-item-text">
                         <span class="list-item-headline">Скачано @record.Date.LocalDateTime.ToString("dd.MM.yyyy HH:mm")</span>
-                        <span class="list-item-supporting">@string.Join(", ", record.Formats.Select(FormatSupport.Label))@(record.NoImage && !record.IsAudio ? " · без картинок" : "")</span>
+                        <span class="list-item-supporting">@string.Join(", ", record.Formats.Select(FormatSupport.Label))@(record.NoImage && !record.IsAudio ? " · без картинок" : "")@(record.BoostyFollowPostLinks ? " · связанные посты Boosty" : "")</span>
                     </span>
                 </div>
             </section>

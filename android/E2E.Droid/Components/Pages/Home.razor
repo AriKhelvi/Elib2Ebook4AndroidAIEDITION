@@ -204,6 +204,18 @@
 
         <p class="supporting-text">Сохранённый аккаунт сайта используется автоматически. <a href="/sites">Входы и аккаунты — в «Сайтах»</a>.</p>
 
+        @if (Formatting.ParseUrls(Form.Urls).Any(DownloadRequest.IsBoostyPost))
+        {
+            <section class="card card-padded" aria-labelledby="boosty-links-title">
+                <h2 id="boosty-links-title" class="card-title">Boosty</h2>
+                <label class="checkbox-row">
+                    <input type="checkbox" class="checkbox" @bind="Settings.BoostyFollowPostLinks" aria-describedby="boosty-links-hint" />
+                    <span>Собрать связанные посты</span>
+                </label>
+                <p id="boosty-links-hint" class="card-subtitle">Добавить в книгу этот пост и связанные посты того же автора по ссылкам в тексте. Повторы пропускаются. Для закрытых глав нужен аккаунт с доступом. Диапазон применяется к собранному списку.</p>
+            </section>
+        }
+
         <!-- Диапазон глав -->
         @if (!_audio)
         {
@@ -575,6 +587,7 @@
                 : FormatSupport.ForUrl(u, Settings.TextFormat)),
             // Для CBZ «без картинок» не применяется (см. DownloadManager.BuildOptions) — архив вышел бы пустым
             NoImage = !Settings.Images,
+            BoostyFollowPostLinks = Settings.BoostyFollowPostLinks,
             Start = start,
             End = end,
             StartName = Form.RangeByName ? Form.StartName : null,

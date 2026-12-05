@@ -175,6 +175,13 @@ public sealed class AppSettings
         set => Set(nameof(Images), value);
     }
 
+    /// <summary>Только Boosty: объединять связанные посты автора по ссылкам в их тексте.</summary>
+    public bool BoostyFollowPostLinks
+    {
+        get => P.Get(nameof(BoostyFollowPostLinks), false);
+        set => Set(nameof(BoostyFollowPostLinks), value);
+    }
+
     /// <summary>Сохранять обложку отдельным файлом рядом с книгой (--cover).</summary>
     public bool Cover
     {

@@ -17,6 +17,7 @@ namespace Elib2Ebook.ExternalServices.Boosty;
 
 public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
 {
+    public const int MaxLinkedPosts = 1250;
     protected override Uri SystemUrl => new("https://boosty.to/");
 
     private static Uri ApiUrl => new("https://api.boosty.to/");
@@ -53,7 +54,11 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
         return url.GetSegment(1);
     }
 
-    public override async Task<Book> Get(Uri url)
+    public override Task<Book> Get(Uri url) => GetBook(url, preview: false);
+
+    public override Task<Book> GetPreview(Uri url) => GetBook(url, preview: true);
+
+    private async Task<Book> GetBook(Uri url, bool preview)
     {
         var segments = url.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (segments.Length == 0) throw new InvalidOperationException("Укажите страницу автора Boosty или ссылку на отдельный пост /posts/…");
@@ -62,15 +67,17 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
         {
             if (segments.Length != 3 || segments[1] != "posts" || !Guid.TryParse(segments[2], out var postId))
                 throw new InvalidOperationException("Укажите страницу автора Boosty или ссылку на отдельный пост /posts/…");
-            return await GetSinglePost(bookId, postId);
+            return await GetSinglePost(bookId, postId, preview);
         }
+        if (Config.Options.BoostyFollowPostLinks && !Config.Options.NoChapters && !preview)
+            throw new InvalidOperationException("Для обхода связанных глав Boosty укажите ссылку на отдельный пост /posts/…, а не на весь блог.");
         url = SystemUrl.MakeRelativeUri($"/{bookId}");
         var doc = await GetPage(url);
 
         var book = new Book(url)
         {
             Cover = await GetCover(doc, url),
-            Chapters = await FillChapters(url, bookId),
+            Chapters = preview ? [] : await FillChapters(url, bookId),
             Title = "Exclusive content on Boosty",
             Author = GetAuthor(doc, url),
             Annotation = doc.QuerySelector("div.AboutAuthor_content_HprOc")?.InnerHtml,
@@ -79,7 +86,7 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
         return book;
     }
 
-    private async Task<Book> GetSinglePost(string author, Guid postId)
+    private async Task<Book> GetSinglePost(string author, Guid postId, bool preview)
     {
         var url = SystemUrl.MakeRelativeUri($"/{author}/posts/{postId}");
         Config.CancellationToken.ThrowIfCancellationRequested();
@@ -89,29 +96,88 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
             _cachedPostUri = url;
         }
         var source = _cachedPost;
+        var first = ParsePost(source, url, postId, author);
+        var chapters = new List<Chapter>();
+        if (!Config.Options.NoChapters && !preview)
+        {
+            Config.CancellationToken.ThrowIfCancellationRequested();
+            var posts = Config.Options.BoostyFollowPostLinks
+                ? await CollectLinkedPosts(first, author)
+                : new List<ParsedPost> { first };
+            foreach (var post in SliceToc(posts, value => value.Title))
+            {
+                Config.CancellationToken.ThrowIfCancellationRequested();
+                Config.Logger.LogInformation("Загружаю пост {Title}", post.Title.CoverQuotes());
+                chapters.Add(new Chapter { Title = post.Title, Images = await GetImages(post.Content, post.Url), Content = post.Content.DocumentNode.InnerHtml });
+            }
+        }
+        return new Book(url)
+        {
+            Title = first.Title, Author = GetAuthor(source, SystemUrl.MakeRelativeUri(author)),
+            Annotation = source.QuerySelector("meta[property='og:description']")?.GetAttributeValue("content", null),
+            Cover = await GetCover(source, url), Chapters = chapters
+        };
+    }
+
+    private sealed record ParsedPost(Uri Url, Guid Id, string Title, HtmlDocument Content, IReadOnlyList<Guid> Links);
+
+    private static ParsedPost ParsePost(HtmlDocument source, Uri url, Guid postId, string author)
+    {
         ValidatePostAccess(source, postId);
+        if (source.QuerySelector($"[data-post-id='{postId}']") == null && source.QuerySelector("[data-post-id]") != null)
+            throw new InvalidOperationException("Boosty вернул другую публикацию вместо выбранного поста. Неполная книга не будет сохранена.");
         var root = FindPostRoot(source, postId);
         var title = root?.QuerySelector("[data-test-id='COMMON_POST_POSTCONTENT:TITLE']")?.GetText()
                     ?? root?.QuerySelector("h1")?.GetText();
         if (string.IsNullOrWhiteSpace(title))
             throw new InvalidOperationException("Boosty не вернул заголовок выбранного поста: возможно, изменилась разметка страницы.");
         var content = ParsePostContent(source, postId, title);
-        var chapters = new List<Chapter>();
-        if (!Config.Options.NoChapters)
+        // До обработки изображений: ссылка может быть размещена на картинке, а не на тексте.
+        var links = PostArticle(source, postId).QuerySelectorAll("a[href]")
+            .Select(node => LinkedPostId(url, node.GetAttributeValue("href", null), author))
+            .Where(id => id.HasValue).Select(id => id.Value).Distinct().ToArray();
+        return new(url, postId, title, content, links);
+    }
+
+    private static Guid? LinkedPostId(Uri source, string href, string author)
+    {
+        if (!Uri.TryCreate(source, HtmlEntity.DeEntitize(href)?.Trim(), out var target)
+            || target.Scheme != Uri.UriSchemeHttps || !target.IsDefaultPort || target.UserInfo.Length != 0
+            || !string.Equals(target.IdnHost, "boosty.to", StringComparison.OrdinalIgnoreCase)) return null;
+        var segments = target.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments.Length == 3 && string.Equals(segments[0], author, StringComparison.OrdinalIgnoreCase)
+            && segments[1] == "posts" && Guid.TryParse(segments[2], out var id) ? id : null;
+    }
+
+    private async Task<List<ParsedPost>> CollectLinkedPosts(ParsedPost first, string author)
+    {
+        var posts = new List<ParsedPost> { first };
+        var visited = new HashSet<Guid> { first.Id };
+        var pending = new Stack<Guid>(first.Links.Reverse());
+        // Итеративный обход в глубину: исходный пост, затем ссылки в порядке текста.
+        // Обратные ссылки и разные query/fragment одного GUID не создают глав-дубликатов.
+        while (pending.TryPop(out var id))
         {
             Config.CancellationToken.ThrowIfCancellationRequested();
-            foreach (var _ in SliceToc(new[] { title }, value => value))
+            if (!visited.Add(id)) continue;
+            if (posts.Count >= MaxLinkedPosts)
+                throw new InvalidOperationException($"Связанных постов Boosty больше {MaxLinkedPosts}. Выберите исходный пост с меньшим числом ссылок или отключите их обход. Неполная книга не будет сохранена.");
+            var url = SystemUrl.MakeRelativeUri($"/{author}/posts/{id}");
+            ParsedPost post;
+            try
             {
-                Config.Logger.LogInformation("Загружаю пост {Title}", title.CoverQuotes());
-                chapters.Add(new Chapter { Title = title, Images = await GetImages(content, url), Content = content.DocumentNode.InnerHtml });
+                Config.Logger.LogInformation("Проверяю связанный пост Boosty {Number}: {Url}", posts.Count + 1, url);
+                post = ParsePost(await GetPage(url), url, id, author);
             }
+            catch (Exception error) when (error is InvalidOperationException or HttpRequestException or IOException)
+            {
+                throw new InvalidOperationException($"Не удалось загрузить связанный пост Boosty {url}. {error.Message} Неполная книга не будет сохранена.", error);
+            }
+            posts.Add(post);
+            foreach (var next in post.Links.Reverse())
+                if (!visited.Contains(next)) pending.Push(next);
         }
-        return new Book(url)
-        {
-            Title = title, Author = GetAuthor(source, SystemUrl.MakeRelativeUri(author)),
-            Annotation = source.QuerySelector("meta[property='og:description']")?.GetAttributeValue("content", null),
-            Cover = await GetCover(source, url), Chapters = chapters
-        };
+        return posts;
     }
 
     private static HtmlNode FindPostRoot(HtmlDocument doc, Guid postId)
@@ -160,17 +226,14 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
     private static HtmlDocument ParsePostContent(HtmlDocument source, Guid postId, string title)
     {
         ValidatePostAccess(source, postId);
-        var root = FindPostRoot(source, postId);
-        var article = root?.Name == "article" ? root
-            : root?.QuerySelector("[data-test-id='COMMON_POST_POSTCONTENT:ROOT'] article")
-              ?? root?.QuerySelector("article.Post_content_ETkyT");
+        var article = PostArticle(source, postId);
         if (article == null)
             throw new InvalidOperationException("Boosty не вернул содержимое выбранного поста: возможно, изменилась разметка страницы. Неполный пост не будет сохранён.");
         var doc = article.InnerHtml.AsHtmlDoc();
         ChapterContentCleaner.RemoveLeadingTitle(doc.DocumentNode, title);
         if (string.IsNullOrWhiteSpace(doc.DocumentNode.InnerText) && doc.QuerySelector("img[src], a[href], audio, video") == null)
             throw new InvalidOperationException("Boosty вернул пустое содержимое поста. Пустая глава не будет сохранена.");
-        // Ссылки и вложения сохраняются в самом посте. Обход связанных публикаций не запускается.
+        // Ссылки и вложения сохраняются в самом посте. Обход включается отдельной опцией.
         foreach (var img in doc.QuerySelectorAll("img"))
             if (img.ParentNode.Name == "a")
             {
@@ -178,6 +241,14 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
                 img.ParentNode.Attributes.RemoveAll();
             }
         return doc;
+    }
+
+    private static HtmlNode PostArticle(HtmlDocument source, Guid postId)
+    {
+        var root = FindPostRoot(source, postId);
+        return root?.Name == "article" ? root
+            : root?.QuerySelector("[data-test-id='COMMON_POST_POSTCONTENT:ROOT'] article")
+              ?? root?.QuerySelector("article.Post_content_ETkyT");
     }
 
     private static Author GetAuthor(HtmlDocument doc, Uri url)

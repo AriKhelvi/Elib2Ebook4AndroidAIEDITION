@@ -67,6 +67,10 @@ public class Options
     [Option("no-image", Required = false, HelpText = "Не загружать картинки")]
     public bool NoImage { get; set; }
 
+    /// <summary>Для отдельного поста Boosty: собрать также связанные посты того же автора.</summary>
+    [Option("boosty-follow-post-links", HelpText = "Рекурсивно собрать ссылки на посты того же автора Boosty")]
+    public bool BoostyFollowPostLinks { get; set; }
+
     [Option("start", Required = false, HelpText = "Стартовый номер главы")]
     public int? Start { get; set; }
 
