@@ -54,5 +54,11 @@ public sealed class MirrorProbeService(OwnerDiagnosticsService ownerDiagnostics 
             fullTrace?.Write("mirror-probe-error", error.ToString());
             return new(false, "Проверка не удалась: " + LogText.Clean(error.Message));
         }
+        finally
+        {
+            fullTrace?.Write("mirror-probe-end", "Проверка завершена.");
+            if (ownerDiagnostics != null)
+                await ownerDiagnostics.AutoSaveAsync(fullTrace, ["Завершена проверка зеркала. Подробности — в приватном ZIP."]);
+        }
     }
 }

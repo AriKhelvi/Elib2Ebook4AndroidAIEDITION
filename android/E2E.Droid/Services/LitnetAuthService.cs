@@ -24,6 +24,7 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
     private readonly IPreferences _preferences;
     private readonly ILitnetAuthorizationBrowser _browser;
     private readonly Func<HttpClient> _clientFactory;
+    private readonly Func<HttpClient> _customClientFactory;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly CredentialStore _legacyCredentials;
     private readonly CredentialStore _accounts;
@@ -51,6 +52,7 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
         _preferences = preferences;
         _browser = browser;
         _ownerDiagnostics = ownerDiagnostics;
+        _customClientFactory = clientFactory;
         _clientFactory = clientFactory ?? CreateHttpClient;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _legacyCredentials = legacyCredentials;
@@ -137,6 +139,7 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
         if (Interlocked.CompareExchange(ref _loginInProgress, 1, 0) != 0)
             throw new InvalidOperationException("Окно входа Litnet уже открыто.");
         using var login = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var fullTrace = _ownerDiagnostics?.Capture;
         try
         {
             Changed?.Invoke();
@@ -151,23 +154,23 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
             }
             finally { _gate.Release(); }
 
-            _ownerDiagnostics?.Capture?.Write("litnet.oauth.start", request.AuthorizationUri.AbsoluteUri);
+            fullTrace?.Write("litnet.oauth.start", request.AuthorizationUri.AbsoluteUri);
             Uri callback;
             try { callback = await _browser.AuthorizeAsync(request, login.Token).ConfigureAwait(false); }
             catch (OperationCanceledException error)
             {
-                _ownerDiagnostics?.Capture?.Write("litnet.browser.cancel", error.ToString());
+                fullTrace?.Write("litnet.browser.cancel", error.ToString());
                 throw new OperationCanceledException("Вход в Litnet отменён.", login.Token);
             }
             catch (Exception error)
             {
-                _ownerDiagnostics?.Capture?.Write("litnet.browser.error", error.ToString());
+                fullTrace?.Write("litnet.browser.error", error.ToString());
                 throw new InvalidOperationException("Не удалось открыть или завершить окно входа Litnet.");
             }
-            _ownerDiagnostics?.Capture?.Write("litnet.oauth.callback", callback?.OriginalString);
+            fullTrace?.Write("litnet.oauth.callback", callback?.OriginalString);
             login.Token.ThrowIfCancellationRequested();
             var code = LitnetOAuth.ValidateCallback(request, callback);
-            using var client = _clientFactory();
+            using var client = _customClientFactory?.Invoke() ?? CreateHttpClient(fullTrace);
             var session = await LitnetOAuth.ExchangeAsync(client, request, code, login.Token).ConfigureAwait(false);
 
             await _gate.WaitAsync(login.Token).ConfigureAwait(false);
@@ -196,7 +199,7 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
         }
         catch (Exception error)
         {
-            _ownerDiagnostics?.Capture?.Write("litnet.sign-in.error", error.ToString());
+            fullTrace?.Write("litnet.sign-in.error", error.ToString());
             if (error is not (OperationCanceledException or HttpRequestException
                 or TimeoutException or LitnetAuthStorageException or InvalidDataException))
                 throw new InvalidOperationException("Не удалось завершить вход в Litnet. Повторите попытку.");
@@ -207,6 +210,8 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
             await _gate.WaitAsync().ConfigureAwait(false);
             try { if (ReferenceEquals(_activeLogin, login)) _activeLogin = null; }
             finally { _gate.Release(); }
+            if (_ownerDiagnostics != null)
+                await _ownerDiagnostics.AutoSaveAsync(fullTrace, ["Завершена попытка входа в Litnet. Подробности — в приватном ZIP."]).ConfigureAwait(false);
             Interlocked.Exchange(ref _loginInProgress, 0);
             Changed?.Invoke();
         }
@@ -422,7 +427,9 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
         }
     }
 
-    private HttpClient CreateHttpClient()
+    private HttpClient CreateHttpClient() => CreateHttpClient(_ownerDiagnostics?.Capture);
+
+    private static HttpClient CreateHttpClient(Elib2Ebook.DomainServices.Misc.FullDiagnosticTrace trace)
     {
         HttpMessageHandler handler = new HttpClientHandler
         {
@@ -430,7 +437,7 @@ public sealed class LitnetAuthService : ILitnetSessionProvider
             UseCookies = false
             // Системная проверка TLS обязательна: настройка AllowInsecureTls здесь не применяется.
         };
-        if (_ownerDiagnostics?.Capture is { } trace)
+        if (trace != null)
             handler = new FullDiagnosticHandler(trace) { InnerHandler = handler };
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
     }

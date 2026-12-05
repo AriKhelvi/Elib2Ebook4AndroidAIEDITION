@@ -13,10 +13,13 @@ public sealed class OwnerDiagnosticsService : IDisposable
     private readonly Func<string, bool> _authorize;
     private readonly IPlatformServices _platform;
     private readonly string _root;
+    private readonly Func<long> _availableBytes;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _sync = new();
     private FullDiagnosticTrace _capture;
     private FullDiagnosticTrace _lastStoppedCapture;
+    private readonly HashSet<FullDiagnosticTrace> _authorizedCaptures = [];
+    private const long AutoSaveSpaceReserve = 256L * 1024 * 1024;
     private bool _disposed;
     private int _generation;
 
@@ -24,12 +27,18 @@ public sealed class OwnerDiagnosticsService : IDisposable
         : this(storage, AccountExportPasswordGate.IsAllowed,
             Path.Combine(FileSystem.AppDataDirectory, "logs", "full-private"), platform) { }
 
-    internal OwnerDiagnosticsService(ILogStorage storage, Func<string, bool> authorize, string root, IPlatformServices platform = null)
-    { _storage = storage; _authorize = authorize; _root = Path.GetFullPath(root); _platform = platform; }
+    internal OwnerDiagnosticsService(ILogStorage storage, Func<string, bool> authorize, string root, IPlatformServices platform = null,
+        Func<long> availableBytes = null)
+    {
+        _storage = storage; _authorize = authorize; _root = Path.GetFullPath(root); _platform = platform;
+        _availableBytes = availableBytes ?? (() => new DriveInfo(_root).AvailableFreeSpace);
+    }
 
     public event Action Changed;
     public FullDiagnosticTrace Capture { get { lock (_sync) return _capture; } }
     public bool IsEnabled => Capture != null;
+    public SavedFile LastAutoSavedArchive { get; private set; }
+    public string LastAutoSaveError { get; private set; }
     public bool HasCaptureErrors { get { lock (_sync) return (_capture ?? _lastStoppedCapture)?.HasErrors == true; } }
     public bool HasCapture
     {
@@ -64,6 +73,7 @@ public sealed class OwnerDiagnosticsService : IDisposable
                     ct.ThrowIfCancellationRequested();
                     if (capture.HasErrors) throw new IOException("Запись полного журнала недоступна.");
                     _capture = capture;
+                    _authorizedCaptures.Add(capture);
                 }
                 catch { capture.Dispose(); _lastStoppedCapture = capture; throw; }
             }
@@ -94,6 +104,69 @@ public sealed class OwnerDiagnosticsService : IDisposable
         Notify();
     }
 
+    /// <summary>Останавливает запись и сохраняет последний снимок без повторного запроса пароля.</summary>
+    public async Task DisableAsync()
+    {
+        var capture = Capture;
+        Disable();
+        await AutoSaveAsync(capture, null);
+    }
+
+    /// <summary>Снимок уже разрешённого сеанса. Режим остаётся включён; исходные файлы не удаляются.</summary>
+    public Task AutoSaveAsync(IEnumerable<string> reportLines = null) => AutoSaveAsync(Capture, reportLines);
+
+    // Ссылка фиксируется при запуске операции: отменённое старое задание не экспортирует новый сеанс.
+    internal async Task AutoSaveAsync(FullDiagnosticTrace capture, IEnumerable<string> reportLines)
+    {
+        lock (_sync)
+            if (capture == null || !_authorizedCaptures.Contains(capture)) return;
+        string staging = null;
+        await _gate.WaitAsync();
+        try
+        {
+            lock (_sync)
+                if (!_authorizedCaptures.Contains(capture) || !Directory.Exists(capture.DirectoryPath)) return;
+            // Сводка остаётся локально даже при отказе внешней папки или нехватке места на ZIP.
+            if (reportLines != null)
+                await File.WriteAllLinesAsync(Path.Combine(capture.DirectoryPath, "report-" + Guid.NewGuid().ToString("N") + ".txt"), reportLines);
+            capture.Write("autosave", "Снимок текущего сеанса. Незавершённые HTTP-тела могут быть partial; запись продолжается, если режим включён.");
+            var files = SnapshotFiles([capture.DirectoryPath]);
+            var textFiles = files.Where(file => Path.GetExtension(file.Path) is ".log" or ".txt" or ".jsonl").ToArray();
+            var bytes = files.Sum(file => file.Length);
+            // Назначение может быть на том же внутреннем накопителе: нужен запас и на staging, и на его копию.
+            RequireAutoSaveSpace(checked(2 * (bytes + bytes / 100 + textFiles.Sum(file => file.Length) + files.Length * 1024L)));
+            if (!await _storage.EnsureWriteAccessAsync()) throw new IOException("Папка журналов недоступна.");
+            staging = Path.Combine(_root, "exports", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(staging);
+            var name = BuildInfo.LogFileName(_platform?.AppVersion, ".zip");
+            await WriteArchiveAsync(Path.Combine(staging, name), files, CancellationToken.None, true);
+            await WriteTextSnapshotAsync(Path.Combine(staging, Path.ChangeExtension(name, ".txt")), textFiles);
+            RequireAutoSaveSpace(Directory.EnumerateFiles(staging).Sum(file => new FileInfo(file).Length));
+            var saved = await _storage.SaveTreeAsync(staging, file =>
+            {
+                file.Mime = Path.GetExtension(file.Name) == ".zip" ? "application/zip" : "text/plain";
+                file.BookTitle = "Приватный полный журнал E2E";
+                return file;
+            }, CancellationToken.None, new SpaceProgress(() => RequireAutoSaveSpace()));
+            var archive = saved.SingleOrDefault(file => Path.GetExtension(file.Name) == ".zip");
+            if (saved.Count != 2 || archive == null || !saved.Any(file => Path.GetExtension(file.Name) == ".txt"))
+                throw new IOException("Хранилище не подтвердило оба файла журнала.");
+            LastAutoSavedArchive = archive;
+            LastAutoSaveError = null;
+        }
+        catch
+        {
+            // Сообщения провайдера могут содержать секреты; книга не должна становиться ошибочной из-за отчёта.
+            LastAutoSaveError = "Полный журнал не удалось сохранить в папку журналов. Исходная запись оставлена в приложении; проверьте доступ и свободное место.";
+        }
+        finally
+        {
+            if (staging != null) TryDeleteOwnedDirectory(Path.Combine(_root, "exports"), staging);
+            _gate.Release();
+            Notify();
+        }
+    }
+
     /// <summary>Экспорт не удаляет исходную запись. ZIP намеренно открыт: это отдельный приватный файл.</summary>
     public async Task<SavedFile> ExportAsync(string password, CancellationToken ct = default)
     {
@@ -111,7 +184,7 @@ public sealed class OwnerDiagnosticsService : IDisposable
             staging = Path.Combine(_root, "exports", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(staging);
             var name = BuildInfo.LogFileName(_platform?.AppVersion, ".zip");
-            await WriteArchiveAsync(Path.Combine(staging, name), captures, ct);
+            await WriteArchiveAsync(Path.Combine(staging, name), SnapshotFiles(captures), ct);
             var saved = await _storage.SaveTreeAsync(staging, file =>
             {
                 file.Mime = "application/zip";
@@ -143,7 +216,7 @@ public sealed class OwnerDiagnosticsService : IDisposable
                 ct.ThrowIfCancellationRequested();
                 DeleteOwnedDirectory(Path.Combine(_root, "captures"), directory);
             }
-            lock (_sync) _lastStoppedCapture = null;
+            lock (_sync) { _lastStoppedCapture = null; _authorizedCaptures.Clear(); }
             Notify();
         }
         catch (OperationCanceledException) { throw; }
@@ -197,7 +270,55 @@ public sealed class OwnerDiagnosticsService : IDisposable
                 (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0);
     }
 
-    private static async Task WriteArchiveAsync(string path, IEnumerable<string> captures, CancellationToken ct)
+    private sealed record SnapshotFile(string Path, string EntryName, long Length);
+
+    private sealed class SpaceProgress(Action check) : IProgress<StorageProgress>
+    {
+        // Синхронно: нехватка места должна откатить копию, а не упасть позже в UI-потоке.
+        public void Report(StorageProgress value) => check();
+    }
+
+    private static SnapshotFile[] SnapshotFiles(IEnumerable<string> captures)
+        => captures.SelectMany(capture => Directory.EnumerateFiles(capture, "*", new EnumerationOptions
+            { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false })
+            .Select(file => new SnapshotFile(file, Path.GetFileName(capture) + "/" +
+                Path.GetRelativePath(capture, file).Replace(Path.DirectorySeparatorChar, '/'), new FileInfo(file).Length))).ToArray();
+
+    private void RequireAutoSaveSpace(long outputBytes = 0)
+    {
+        if (_availableBytes() < checked(AutoSaveSpaceReserve + outputBytes))
+            throw new IOException("Недостаточно места для снимка полного журнала.");
+    }
+
+    private async Task WriteTextSnapshotAsync(string path, IEnumerable<SnapshotFile> files)
+    {
+        await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        await output.WriteAsync(Encoding.UTF8.GetBytes("ПРИВАТНЫЙ ПОЛНЫЙ ЖУРНАЛ E2E. Может содержать пароли и токены.\n" +
+            "Снимок фиксированных длин файлов; активные тела могут быть неполными. HTTP-тела находятся в соседнем ZIP.\n"));
+        foreach (var file in files)
+        {
+            await output.WriteAsync(Encoding.UTF8.GetBytes("\n=== " + file.EntryName + " ===\n"));
+            await CopySnapshotAsync(file, output, CancellationToken.None, true);
+        }
+    }
+
+    private async Task CopySnapshotAsync(SnapshotFile file, Stream output, CancellationToken ct, bool checkSpace)
+    {
+        await using var input = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
+            128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var buffer = new byte[128 * 1024];
+        var remaining = file.Length;
+        while (remaining > 0)
+        {
+            if (checkSpace) RequireAutoSaveSpace();
+            var read = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)), ct);
+            if (read == 0) throw new IOException("Файл полного журнала изменился во время сохранения.");
+            await output.WriteAsync(buffer.AsMemory(0, read), ct);
+            remaining -= read;
+        }
+    }
+
+    private async Task WriteArchiveAsync(string path, IEnumerable<SnapshotFile> files, CancellationToken ct, bool activeSnapshot = false)
     {
         await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
             128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -210,24 +331,16 @@ public sealed class OwnerDiagnosticsService : IDisposable
                 "Здесь могут находиться пароли, cookies, токены, личные данные и содержимое книг. Не публикуйте архив.\n" +
                 "Запись содержит данные новых операций приложения во время явно включённого режима. " +
                 "Частичные/непрочитанные тела и ошибки записи отмечены в журнале. " +
-                "Внутренний сетевой обмен Android WebView может не входить в запись.\n");
+                "Внутренний сетевой обмен Android WebView может не входить в запись.\n" +
+                (activeSnapshot ? "Автосохранение: снимок фиксированных длин файлов. Активные тела могут быть partial; запись продолжалась во время экспорта.\n" : ""));
             await stream.WriteAsync(text, ct);
         }
-        foreach (var capture in captures)
+        foreach (var file in files)
         {
-            foreach (var file in Directory.EnumerateFiles(capture, "*", new EnumerationOptions
-            {
-                RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false
-            }))
-            {
-                ct.ThrowIfCancellationRequested();
-                var relative = Path.GetRelativePath(capture, file).Replace(Path.DirectorySeparatorChar, '/');
-                var entry = archive.CreateEntry(Path.GetFileName(capture) + "/" + relative, CompressionLevel.Fastest);
-                await using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read,
-                    128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                await using var output = entry.Open();
-                await input.CopyToAsync(output, 128 * 1024, ct);
-            }
+            ct.ThrowIfCancellationRequested();
+            var entry = archive.CreateEntry(file.EntryName, CompressionLevel.Fastest);
+            await using var output = entry.Open();
+            await CopySnapshotAsync(file, output, ct, activeSnapshot);
         }
     }
 

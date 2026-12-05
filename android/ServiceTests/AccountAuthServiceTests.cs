@@ -9,6 +9,52 @@ namespace ServiceTests;
 
 public sealed class AccountAuthServiceTests
 {
+    [Theory]
+    [InlineData("success", true)]
+    [InlineData("failure", true)]
+    [InlineData("cancelled", true)]
+    [InlineData("success", false)]
+    [InlineData("failure", false)]
+    [InlineData("cancelled", false)]
+    public async Task BrowserSignInAutomaticallySavesEveryOutcomeOnlyWithOwnerMode(string outcome, bool enabled)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "e2e-auth-autosave-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var storage = new AutoSavedLogStorage();
+            using var owner = new OwnerDiagnosticsService(storage, value => value == "synthetic-gate", directory,
+                new RateLimitFixture.Platform());
+            if (enabled) await owner.EnableAsync("synthetic-gate");
+            var fixture = new Fixture("{\"data\":{\"id\":42}}", owner);
+            fixture.Browser.Session = "synthetic-captured-token";
+            fixture.Browser.Cancel = outcome == "cancelled";
+            fixture.Handler.Status = outcome == "failure" ? HttpStatusCode.Forbidden : HttpStatusCode.OK;
+
+            if (outcome == "success") Assert.NotNull(await fixture.Service.SignInAsync("mangalib.me", null));
+            else if (outcome == "cancelled")
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Service.SignInAsync("mangalib.me", null));
+            else await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("mangalib.me", null));
+
+            Assert.False(fixture.Service.IsBusy);
+            Assert.Equal(enabled, owner.IsEnabled);
+            Assert.Equal(enabled ? 1 : 0, storage.SaveCalls);
+            if (enabled)
+            {
+                Assert.Null(owner.LastAutoSaveError);
+                Assert.NotNull(owner.LastAutoSavedArchive);
+                Assert.Contains("account-end", System.Text.Encoding.UTF8.GetString(storage.Text));
+                using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(storage.Zip));
+                Assert.Contains(archive.Entries, entry => entry.Name == "manifest.log");
+            }
+            else Assert.False(Directory.Exists(directory));
+        }
+        finally
+        {
+            Assert.StartsWith(Path.GetFullPath(Path.GetTempPath()), Path.GetFullPath(directory));
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task CatalogSiteWithoutProfileAdapterSavesSeparateProtectedBrowserSession()
     {
@@ -628,6 +674,34 @@ public sealed class AccountAuthServiceTests
         public T Get<T>(string key, T defaultValue, string sharedName = null)
             => Values.TryGetValue(key, out var value) ? (T)(object)value : defaultValue;
         public void Set<T>(string key, T value, string sharedName = null) => Values[key] = (string)(object)value;
+    }
+
+    private sealed class AutoSavedLogStorage : ILogStorage
+    {
+        public int SaveCalls;
+        public byte[] Zip, Text;
+        public string DestinationLabel => "Журналы";
+        public Task<bool> EnsureWriteAccessAsync() => Task.FromResult(true);
+        public async Task<IReadOnlyList<SavedFile>> SaveTreeAsync(string sourceDir, Func<SavedFile, SavedFile> decorate,
+            CancellationToken cancellationToken = default, IProgress<StorageProgress> progress = null)
+        {
+            SaveCalls++;
+            var files = new List<SavedFile>();
+            foreach (var path in Directory.GetFiles(sourceDir))
+            {
+                var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
+                if (Path.GetExtension(path) == ".zip") Zip = bytes;
+                else Text = bytes;
+                files.Add(decorate(new SavedFile { Name = Path.GetFileName(path), Uri = "memory://" + Path.GetFileName(path) }));
+            }
+            return files;
+        }
+        public Task<bool> PickFolderAsync() => throw new NotSupportedException();
+        public void ResetFolder() => throw new NotSupportedException();
+        public bool Exists(SavedFile file) => true;
+        public bool Delete(SavedFile file) => throw new NotSupportedException();
+        public bool Open(SavedFile file) => false;
+        public void Share(IReadOnlyCollection<SavedFile> files) => throw new InvalidOperationException("Автоматическая отправка не разрешена.");
     }
 
     private sealed class UnusedLogStorage : ILogStorage

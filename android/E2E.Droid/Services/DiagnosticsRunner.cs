@@ -258,13 +258,21 @@ public sealed class DiagnosticsRunner(
                 }
                 finally
                 {
-                    try { hold.Dispose(); }
+                    try
+                    {
+                        if (ownerDiagnostics != null)
+                            await ownerDiagnostics.AutoSaveAsync(_fullTrace, ReportLines);
+                    }
                     finally
                     {
-                        reservation.Dispose();
-                        Interlocked.Exchange(ref _cts, null)?.Dispose();
-                        Volatile.Write(ref _busy, 0);
-                        Changed?.Invoke();
+                        try { hold.Dispose(); }
+                        finally
+                        {
+                            reservation.Dispose();
+                            Interlocked.Exchange(ref _cts, null)?.Dispose();
+                            Volatile.Write(ref _busy, 0);
+                            Changed?.Invoke();
+                        }
                     }
                 }
             });

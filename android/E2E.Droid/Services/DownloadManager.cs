@@ -300,6 +300,8 @@ public sealed class DownloadManager(
                 State = DownloadState.Running;
                 job.HoldsService = true;
                 HoldService(job.Status);
+                // Сохраняем foreground и после Finish/Cancel, пока приватный отчёт копируется в папку журналов.
+                if (job.FullTrace != null) job.FullLogHold = KeepServiceAlive(job.Status);
                 Interlocked.Increment(ref _activeWorkers);
             }
 
@@ -453,6 +455,23 @@ public sealed class DownloadManager(
 
     /// <summary>Фоновая часть задания. Что бы ни случилось, заканчивается Finish — «вечного» скачивания не будет.</summary>
     private async Task RunAsync(Job job)
+    {
+        using var reportHold = job.FullLogHold ?? (ownerDiagnostics != null && job.FullTrace != null
+            ? KeepServiceAlive(job.Status) : null);
+        try { await RunCapturedAsync(job); }
+        finally
+        {
+            if (ownerDiagnostics != null && job.FullTrace != null)
+            {
+                await ownerDiagnostics.AutoSaveAsync(job.FullTrace,
+                    new[] { $"# Журнал скачивания; E2E {platform.AppVersion}; {DateTimeOffset.Now:O}",
+                        $"# Итог: отменено={job.Cancelled}; ошибок={job.Errors.Count}; предупреждений={job.WarningCount}" }
+                    .Concat(Copy(job.Log)));
+            }
+        }
+    }
+
+    private async Task RunCapturedAsync(Job job)
     {
         job.FullTrace?.Write("download-start", $"E2E {platform.AppVersion}; build={platform.BuildNumber}; commit={BuildInfo.Commit}; urls={string.Join("\n", job.Request.Urls)}");
         using var network = job.Debug ? new NetworkDiagnostics(platform, line => DebugLine(job, line),
@@ -694,6 +713,7 @@ public sealed class DownloadManager(
             }
             finally
             {
+                job.FullTrace?.Write("structured-report", string.Join(Environment.NewLine, report.ExportLines()));
                 lock (_sync)
                     if (ReferenceEquals(job, _job) && !job.LogCleared)
                         foreach (var line in report.ExportLines()) _structuredLog.Append(line);
@@ -1204,6 +1224,7 @@ public sealed class DownloadManager(
         public bool HoldsService;
 
         public FullDiagnosticTrace FullTrace { get; init; }
+        public IDisposable FullLogHold;
         /// <summary>«Подробный журнал» включён на момент запуска (см. AppSettings.DebugLog).</summary>
         public bool Debug { get; init; }
 

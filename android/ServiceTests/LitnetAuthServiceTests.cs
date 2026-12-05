@@ -20,6 +20,38 @@ public sealed class LitnetAuthServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task BrowserCallbackNeverMovesToCaptureEnabledAfterSignInStarted(bool enabledAtStart)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "e2e-litnet-capture-switch-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var diagnostics = new OwnerDiagnosticsService(null, _ => true, root);
+            if (enabledAtStart) await diagnostics.EnableAsync("fixture");
+            var release = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fixture = new Fixture();
+            fixture.Browser.Authorize = (_, _) => release.Task;
+            var service = fixture.Service(ownerDiagnostics: diagnostics);
+            var pending = service.SignInAsync();
+            Assert.False(pending.IsCompleted);
+            diagnostics.Disable();
+            await diagnostics.EnableAsync("fixture");
+            var newerDirectory = diagnostics.Capture.DirectoryPath;
+            release.SetResult(new Uri(LitnetOAuth.RedirectUri + "?code=" + Secret + "&state=wrong-state"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => pending);
+            diagnostics.Disable();
+            Assert.False(service.IsBusy);
+            Assert.DoesNotContain(Secret, string.Join("\n", Directory.EnumerateFiles(newerDirectory).Select(File.ReadAllText)));
+        }
+        finally
+        {
+            Assert.StartsWith(Path.GetFullPath(Path.GetTempPath()), Path.GetFullPath(root));
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task RawCallbackOrBrowserErrorIsRecordedOnlyWhilePrivateCaptureIsEnabled(bool browserThrows)
     {
         var root = Path.Combine(Path.GetTempPath(), "e2e-litnet-private-test-" + Guid.NewGuid().ToString("N"));

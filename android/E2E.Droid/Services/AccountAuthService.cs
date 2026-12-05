@@ -173,7 +173,18 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
             // Ошибка HTTP/JSON не должна выводить callback, код или ответ сервера.
             throw new InvalidOperationException("Не удалось подтвердить вход на сайте. Проверьте подключение и повторите попытку.");
         }
-        finally { validationBudget?.Dispose(); Interlocked.Exchange(ref _busy, 0); }
+        finally
+        {
+            validationBudget?.Dispose();
+            try
+            {
+                fullTrace?.Write("account-end", host);
+                // У Litnet есть собственный вход из отдельной панели и собственное автосохранение.
+                if (ownerDiagnostics != null && host != "litnet.com")
+                    await ownerDiagnostics.AutoSaveAsync(fullTrace, ["Завершена попытка входа на сайт. Подробности — в приватном ZIP."]);
+            }
+            finally { Interlocked.Exchange(ref _busy, 0); }
+        }
     }
 
     private HttpClient CreateValidationClient(FullDiagnosticTrace fullTrace)
