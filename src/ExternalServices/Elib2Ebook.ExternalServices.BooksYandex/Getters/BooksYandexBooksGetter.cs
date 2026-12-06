@@ -11,78 +11,9 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.BooksYandex.Getters;
 
-public class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetterBase(config), IBookEditionProvider
+public partial class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetterBase(config), IBookEditionProvider
 {
     protected override string[] Paths => ["books", "audiobooks", "serials"];
-
-    public async Task<IReadOnlyList<BookEdition>> GetEditionsAsync(Uri url)
-    {
-        Config.CancellationToken.ThrowIfCancellationRequested();
-        if (url is not { IsAbsoluteUri: true, IsDefaultPort: true } || url.UserInfo.Length != 0 ||
-            url.Scheme is not ("https" or "http") || !IsSameUrl(url))
-            throw new ArgumentException("Нужна ссылка на текстовую или аудиокнигу Яндекс Книг.", nameof(url));
-
-        var path = url.GetSegment(1).ToLowerInvariant();
-        var id = GetId(url);
-        var originalKind = path == "audiobooks" ? BookContentKind.Audio : BookContentKind.Text;
-        var original = await ReadEditionAsync(path, id);
-        var editions = new List<BookEdition> { ToEdition(original, originalKind, isOriginal: true, path) };
-        var seen = new HashSet<(BookContentKind Kind, string Id)> { (originalKind, id) };
-        var linked = new List<(BookContentKind Kind, string Id)>();
-        AddLinks(original.LinkedBooks, BookContentKind.Text);
-        AddLinks(original.LinkedAudio, BookContentKind.Audio);
-
-        // Только прямые связи исходной карточки: связанные карточки не начинают новый обход.
-        foreach (var (kind, linkedId) in linked)
-        {
-            Config.CancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                var details = await ReadEditionAsync(kind == BookContentKind.Audio ? "audiobooks" : "books", linkedId);
-                editions.Add(ToEdition(details, kind, isOriginal: false));
-            }
-            catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.NotFound)
-            {
-                Config.Logger.LogWarning("Яндекс Книги: связанное издание {Id} недоступно (HTTP 404) и не включено в выбор версий.", linkedId);
-            }
-        }
-        return editions;
-
-        void AddLinks(IEnumerable<string> ids, BookContentKind kind)
-        {
-            foreach (var linkedId in ids ?? [])
-            {
-                if (string.IsNullOrWhiteSpace(linkedId) || linkedId.Any(character => !char.IsAsciiLetterOrDigit(character)))
-                    throw new InvalidDataException("Яндекс Книги вернули некорректный идентификатор связанного издания.");
-                if (seen.Add((kind, linkedId))) linked.Add((kind, linkedId));
-            }
-        }
-    }
-
-    private async Task<BooksYandexBook> ReadEditionAsync(string path, string id)
-    {
-        using var response = await ApiGetAsync($"/api/v5/{path}/{id}");
-        if (response.StatusCode == HttpStatusCode.NotFound && path == "serials")
-            return await ReadEditionAsync("books", id);
-        response.EnsureDownloadSuccess();
-        var metadata = await response.Content.ReadFromJsonAsync<BooksYandexResponse>(cancellationToken: Config.CancellationToken);
-        var audio = path == "audiobooks";
-        var details = audio ? metadata?.AudioBook : metadata?.Book;
-        if (details == null || metadata.Comicbook != null || (audio ? metadata.Book : metadata.AudioBook) != null ||
-            !string.Equals(details.UUID, id, StringComparison.Ordinal) || string.IsNullOrWhiteSpace(details.Title))
-            throw new InvalidDataException("Яндекс Книги вернули карточку другого издания или некорректные данные версии.");
-        return details;
-    }
-
-    private BookEdition ToEdition(BooksYandexBook details, BookContentKind kind, bool isOriginal, string originalPath = null)
-        => new(new Uri(SystemUrl, $"/{originalPath ?? (kind == BookContentKind.Audio ? "audiobooks" : "books")}/{details.UUID}"), kind, details.Title)
-        {
-            Author = details.GetAuthor()?.Name,
-            Narrators = (details.Narrators ?? []).Where(person => !string.IsNullOrWhiteSpace(person?.Name))
-                .Select(person => person.Name).ToArray(),
-            DurationSeconds = kind == BookContentKind.Audio ? AudioFiles.ValidDuration(details.DurationSeconds) : null,
-            IsOriginal = isOriginal
-        };
 
     protected override async Task<IEnumerable<Chapter>> FillChapters(Book book, BooksYandexResponse response)
     {
