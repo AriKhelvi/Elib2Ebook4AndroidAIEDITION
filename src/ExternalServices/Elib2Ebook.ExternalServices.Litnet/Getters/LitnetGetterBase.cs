@@ -17,7 +17,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.Litnet.Getters;
 
-public abstract partial class LitnetGetterBase(BookGetterConfig config) : GetterBase(config)
+public abstract partial class LitnetGetterBase(BookGetterConfig config) : GetterBase(config), IBookSeriesProvider
 {
     private bool IsLitnet => SystemUrl.Host.Equals("litnet.com", StringComparison.OrdinalIgnoreCase);
     private Uri ApiUrl => new(IsLitnet ? "https://sapi.litnet.com/" : $"https://api.{SystemUrl.Host}/");

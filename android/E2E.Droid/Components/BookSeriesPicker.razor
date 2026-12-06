@@ -1,0 +1,233 @@
+@using Elib2Ebook.DomainServices.Getters
+@using Elib2Ebook.DomainServices.Misc
+@inject BookSeriesService Series
+@implements IDisposable
+
+@if (BookSeriesService.CanLookup(Url))
+{
+    <section class="card" aria-labelledby="book-series-title" aria-busy="@(_busy ? "true" : "false")">
+        <div class="card-body">
+            <h2 id="book-series-title" class="card-title">Книги серии</h2>
+            <p class="card-subtitle">Выберите серию, затем все книги или нужные. Каждая сохранится отдельным файлом в порядке серии. Доступ проверяется при скачивании.</p>
+        </div>
+        <div class="card-actions">
+            <button type="button" class="btn btn-tonal" disabled="@(Disabled || _busy)" @onclick="Find">
+                @if (_busy) { <span class="spinner" aria-hidden="true"></span> }
+                else { <Icon Name="search" Size="18" /> }
+                @(_busy ? "Ищу серию…" : BookSeriesService.IsSeriesUrl(Url) ? "Показать книги серии" : "Найти серии книги")
+            </button>
+            @if (_busy)
+            {
+                <button type="button" class="btn btn-text" @onclick="CancelSearch">Отменить поиск</button>
+            }
+        </div>
+        @if (_links.Count > 0)
+        {
+            <div class="list" role="group" aria-label="Серии этой книги">
+                @foreach (var link in _links)
+                {
+                    <button type="button" class="list-item two-line" @key="link.Url.AbsoluteUri"
+                            disabled="@(Disabled || _busy)" @onclick="() => LoadSeries(link)">
+                        <span class="list-item-text">
+                            <span class="list-item-headline wrap">@CleanTitle(link.Title)</span>
+                            <span class="list-item-supporting">@(_series?.Series.Url == link.Url ? "Выбранная серия" : "Показать книги")</span>
+                        </span>
+                        <Icon Name="chevron" Size="20" />
+                    </button>
+                }
+            </div>
+        }
+        @if (_series != null)
+        {
+            <div class="card-body">
+                <h3 class="card-title">@CleanTitle(_series.Series.Title)</h3>
+                <p class="card-subtitle">Выбрано @SelectedCount из @SupportedCount поддерживаемых книг. Всего в серии: @_books.Count.</p>
+                @foreach (var warning in _series.Warnings ?? [])
+                {
+                    <p class="card-subtitle">@LogText.Clean(warning)</p>
+                }
+            </div>
+            <div class="card-actions">
+                <button type="button" class="btn btn-text" disabled="@(Disabled || _busy || SupportedCount == 0)" @onclick="() => SelectAll(true)">Выбрать все</button>
+                <button type="button" class="btn btn-text" disabled="@(Disabled || _busy || SelectedCount == 0)" @onclick="() => SelectAll(false)">Снять выбор</button>
+            </div>
+            <div class="list" role="group" aria-label="Книги выбранной серии">
+                @foreach (var item in _books)
+                {
+                    <label class="list-item two-line" @key="item.Book.Url.AbsoluteUri">
+                        <input type="checkbox" class="checkbox" @bind="item.IsSelected" disabled="@(Disabled || _busy || !item.Supported)" />
+                        <span class="list-item-text">
+                            <span class="list-item-headline wrap">@(string.IsNullOrWhiteSpace(item.Book.NumberLabel) ? "" : LogText.Clean(item.Book.NumberLabel) + ". ")@CleanTitle(item.Book.Title)</span>
+                            @if (item.Supported)
+                            {
+                                <span class="list-item-supporting">@EditionLabel(item.Book)</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(item.Book.Author))
+                            {
+                                <span class="list-item-supporting">@LogText.Clean(item.Book.Author)</span>
+                            }
+                            @if (!item.Supported)
+                            {
+                                <span class="list-item-supporting">@LogText.Clean(item.Book.UnsupportedReason)</span>
+                            }
+                        </span>
+                    </label>
+                }
+            </div>
+            <div class="card-actions">
+                <button type="button" class="btn btn-filled btn-block" disabled="@(Disabled || _busy || SelectedCount == 0)" @onclick="UseSelected">Использовать выбранные (@SelectedCount)</button>
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(_message))
+        {
+            <p class="card-note standalone" role="status" aria-live="polite">@_message</p>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public string Url { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<BookSeriesSelection> Selected { get; set; }
+    [Parameter] public EventCallback<bool> BusyChanged { get; set; }
+    private IReadOnlyList<BookSeriesLink> _links = [];
+    private List<Choice> _books = [];
+    private BookSeries _series;
+    private string _parameterUrl;
+    private string _message;
+    private bool _busy;
+    private bool _disposed;
+    private long _generation;
+    private CancellationTokenSource _cancellation;
+    private TaskCompletionSource _finished;
+    private int SupportedCount => _books.Count(item => item.Supported);
+    private int SelectedCount => _books.Count(item => item.Supported && item.IsSelected);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_parameterUrl != Url)
+        {
+            _parameterUrl = Url;
+            await ResetAsync();
+        }
+        else if (Disabled && _busy) await ResetAsync();
+    }
+
+    private Task Find() => Run(async (token, current) =>
+    {
+        _links = [];
+        if (BookSeriesService.IsSeriesUrl(Url))
+        {
+            var series = await Series.GetAsync(Url, token);
+            if (current()) { _links = [series.Series]; ApplySeries(series); }
+        }
+        else
+        {
+            var links = await Series.FindAsync(Url, token);
+            if (!current()) return;
+            _links = links;
+            _message = links.Count == 0 ? "Сайт не сообщил о серии этой книги." : "Выберите одну из серий выше.";
+        }
+    });
+
+    private Task LoadSeries(BookSeriesLink link) => Run(async (token, current) =>
+    {
+        var series = await Series.GetAsync(link.Url.AbsoluteUri, token);
+        if (current()) ApplySeries(series);
+    });
+
+    private void ApplySeries(BookSeries series)
+    {
+        _series = series;
+        _books = series.Books.Select(book => new Choice(book)).ToList();
+        _message = _books.Count == 0 ? "В этой серии пока нет книг." : SupportedCount == 0
+            ? "Форматы книг этой серии пока не поддерживаются приложением." : null;
+    }
+
+    private async Task Run(Func<CancellationToken, Func<bool>, Task> operation)
+    {
+        if (_disposed || Disabled || _busy || !BookSeriesService.CanLookup(Url)) return;
+        var url = Url;
+        var generation = ++_generation;
+        var cancellation = new CancellationTokenSource();
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _cancellation = cancellation;
+        _finished = finished;
+        _busy = true;
+        _series = null;
+        _books = [];
+        _message = null;
+        bool Current() => !_disposed && !cancellation.IsCancellationRequested && generation == _generation && url == Url;
+        try
+        {
+            await BusyChanged.InvokeAsync(true);
+            await operation(cancellation.Token, Current);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception error) { if (Current()) _message = "Не удалось получить серию: " + LogText.Clean(error.Message); }
+        finally
+        {
+            try
+            {
+                if (ReferenceEquals(_cancellation, cancellation))
+                {
+                    _cancellation = null;
+                    _busy = false;
+                    if (!_disposed) await BusyChanged.InvokeAsync(false);
+                }
+            }
+            finally
+            {
+                cancellation.Dispose();
+                if (ReferenceEquals(_finished, finished)) _finished = null;
+                finished.TrySetResult();
+            }
+        }
+    }
+
+    public async Task ResetAsync()
+    {
+        if (_disposed) return;
+        _generation++;
+        var finished = _finished?.Task;
+        _cancellation?.Cancel();
+        _links = [];
+        _books = [];
+        _series = null;
+        _message = null;
+        StateHasChanged();
+        if (finished != null) await finished;
+    }
+
+    private async Task CancelSearch()
+    {
+        var url = Url;
+        var generation = _generation + 1;
+        await ResetAsync();
+        if (!_disposed && generation == _generation && url == Url) _message = "Поиск отменён.";
+    }
+
+    private void SelectAll(bool selected)
+    {
+        if (Disabled || _busy) return;
+        foreach (var item in _books) item.IsSelected = item.Supported && selected;
+    }
+
+    private Task UseSelected()
+    {
+        if (_disposed || Disabled || _busy || _series == null || SelectedCount == 0) return Task.CompletedTask;
+        return Selected.InvokeAsync(new BookSeriesSelection(_series.Series,
+            _books.Where(item => item.Supported && item.IsSelected).Select(item => item.Book).ToArray()));
+    }
+
+    private static string EditionLabel(SeriesBook book) => FormatSupport.IsAudio(book.Url.AbsoluteUri)
+        ? "Аудиокнига · ZIP" : FormatSupport.IsComic(book.Url.AbsoluteUri) ? "Комикс · CBZ" : "Текстовая книга";
+    private static string CleanTitle(string title) => string.IsNullOrWhiteSpace(title) ? "Без названия" : LogText.Clean(title);
+    public void Dispose() { _disposed = true; _generation++; _cancellation?.Cancel(); }
+    private sealed class Choice(SeriesBook book)
+    {
+        public SeriesBook Book { get; } = book;
+        public bool Supported => string.IsNullOrWhiteSpace(Book.UnsupportedReason);
+        public bool IsSelected { get; set; } = string.IsNullOrWhiteSpace(book.UnsupportedReason);
+    }
+}

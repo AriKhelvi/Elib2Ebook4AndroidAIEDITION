@@ -127,7 +127,13 @@
                 }
             }
         </div>
-        @if (_unsupportedHost != null)
+        @if (_containsSeriesLinks)
+        {
+            <p class="supporting-text">@(Formatting.ParseUrls(Form.Urls).Count == 1
+                ? "Это ссылка на серию. Откройте список ниже и выберите книги перед скачиванием."
+                : "В списке есть ссылка на серию. Оставьте её одну, откройте список книг и выберите нужные.")</p>
+        }
+        else if (_unsupportedHost != null)
         {
             <p class="supporting-text warning">Сайт @_unsupportedHost не поддерживается — список сайтов во вкладке «Сайты».</p>
         }
@@ -182,8 +188,14 @@
     }
     else
     {
-        <BookEditionsPicker @ref="_editionsPicker" Url="@EditionLookupUrl" Disabled="@_starting"
+        <BookEditionsPicker @ref="_editionsPicker" Url="@EditionLookupUrl" Disabled="@(_starting || _findingSeries)"
                             Selected="UseEditions" BusyChanged="OnEditionsBusyChanged" />
+        <BookSeriesPicker @ref="_seriesPicker" Url="@SeriesLookupUrl" Disabled="@(_starting || _findingEditions)"
+                          Selected="UseSeries" BusyChanged="OnSeriesBusyChanged" />
+        @if (Form.SeriesSelectionActive)
+        {
+            <p class="supporting-text">Выбраны книги серии «@Form.SelectedSeriesTitle». Порядок ссылок сохранён; каждая книга скачивается отдельно.</p>
+        }
 
         <!-- Формат -->
         <section class="section" aria-label="Формат">
@@ -291,7 +303,7 @@
 
         <!-- Скачать -->
         <div class="stack">
-            <button type="button" class="btn btn-filled btn-block" disabled="@(_starting || _findingEditions)" @onclick="Start">
+            <button type="button" class="btn btn-filled btn-block" disabled="@(_starting || _findingEditions || _findingSeries || _containsSeriesLinks)" @onclick="Start">
                 <Icon Name="download" Size="18" />Скачать
             </button>
             <p class="hint-row"><Icon Name="folder" Size="16" />Сохраняется в «@Storage.DestinationLabel»</p>
@@ -342,6 +354,7 @@
 
     /// <summary>Сайт из ссылки, для которого в этой сборке нет загрузчика; null — всё в порядке.</summary>
     private string _unsupportedHost;
+    private bool _containsSeriesLinks;
 
     private bool _showLog;
 
@@ -365,6 +378,9 @@
                 return "Манга и комиксы сохраняются только в CBZ. Формат выбран автоматически.";
             }
 
+            if (Form.SeriesSelectionActive)
+                return FormatDescription(_format) + " Применяется ко всем текстовым книгам выбранной серии.";
+
             if (_manual)
             {
                 return FormatDescription(_format) + " Выбран только для этой ссылки.";
@@ -382,7 +398,17 @@
     private int UrlRows => Math.Clamp((Form.Urls ?? string.Empty).Count(c => c == '\n') + 1, 1, 6);
 
     private BookEditionsPicker _editionsPicker;
+    private BookSeriesPicker _seriesPicker;
     private bool _findingEditions;
+    private bool _findingSeries;
+    private string SeriesLookupUrl
+    {
+        get
+        {
+            var urls = Formatting.ParseUrls(Form.Urls);
+            return urls.Count == 1 && BookSeriesService.CanLookup(urls[0]) ? urls[0] : null;
+        }
+    }
     private string EditionLookupUrl
     {
         get
@@ -402,6 +428,26 @@
     }
 
     private void OnEditionsBusyChanged(bool busy) => _findingEditions = busy;
+    private void OnSeriesBusyChanged(bool busy) => _findingSeries = busy;
+
+    private async Task UseSeries(BookSeriesSelection selection)
+    {
+        if (_starting || Downloads.IsRunning || selection.Books.Count == 0) return;
+        var textFormat = _manual && FormatSupport.TextFormats.Contains(_format) ? _format : null;
+        var selectedUrls = string.Join('\n', selection.Books.Where(book => string.IsNullOrWhiteSpace(book.UnsupportedReason))
+            .Select(book => book.Url.AbsoluteUri).Distinct(StringComparer.Ordinal));
+        if (string.IsNullOrWhiteSpace(selectedUrls)) return;
+        Form.Urls = selectedUrls;
+        await OnUrlsChanged();
+        if (Form.Urls != selectedUrls) return;
+        Form.ApplySeriesSelection(selection);
+        await CheckSite();
+        if (Form.Urls == selectedUrls && textFormat != null && !_audio && !_comic)
+        {
+            _format = textFormat;
+            _manual = true;
+        }
+    }
 
     private async Task UseEditions(IReadOnlyList<BookEdition> editions)
     {
@@ -486,7 +532,7 @@
         await OnUrlsChanged();
 
         // «Пропустить диалог скачивания»: формат уже выбран по сайту (CheckSite), сохранённый аккаунт выберет DownloadManager
-        if (Settings.AutoStartOnShare)
+        if (Settings.AutoStartOnShare && !_containsSeriesLinks)
         {
             await Start();
         }
@@ -495,8 +541,11 @@
     private async Task OnUrlsChanged()
     {
         Form.SeparateEditions = false;
+        Form.ResetSeriesSelection();
         if (_editionsPicker != null) await _editionsPicker.ResetAsync();
+        if (_seriesPicker != null) await _seriesPicker.ResetAsync();
         _findingEditions = false;
+        _findingSeries = false;
         await CheckSite();
     }
 
@@ -527,7 +576,8 @@
     /// </summary>
     private async Task CheckSite()
     {
-        var url = Formatting.ParseUrls(Form.Urls).FirstOrDefault();
+        var urls = Formatting.ParseUrls(Form.Urls);
+        var url = Form.FormatContextUrl();
         _hostKnown = url != null;
         _comic = FormatSupport.IsComic(url);
         _audio = FormatSupport.IsAudio(url);
@@ -540,10 +590,11 @@
         }
 
         _unsupportedHost = null;
+        _containsSeriesLinks = urls.Any(BookSeriesService.IsSeriesUrl);
         if (url != null && Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
             // Первый раз загрузчики создаются ~доли секунды — не в UI-потоке
-            var supported = await Task.Run(() => GetterResolver.IsSupported(uri));
+            var supported = await Task.Run(() => GetterResolver.IsSupported(uri) || GetterResolver.IsSeriesUrl(uri));
             _unsupportedHost = supported ? null : uri.Host;
         }
     }
@@ -569,7 +620,7 @@
 
     private async Task Start()
     {
-        if (_starting || _findingEditions || Downloads.IsRunning)
+        if (_starting || _findingEditions || _findingSeries || Downloads.IsRunning)
         {
             return;
         }
@@ -593,6 +644,12 @@
         if (urls.Count == 0)
         {
             Toasts.Show("Укажите ссылку на книгу", ToastKind.Error);
+            return;
+        }
+
+        if (urls.Any(BookSeriesService.IsSeriesUrl))
+        {
+            Toasts.Show("Сначала откройте серию и выберите книги. Страница серии не скачивается как отдельная книга.", ToastKind.Error, 8);
             return;
         }
 
@@ -637,8 +694,8 @@
         {
             Urls = urls,
             Formats = [_format],
-            // Ручной выбор относится только к текущей ссылке; остальные получают свой формат по сайту.
-            FormatByUrl = urls.ToDictionary(u => u, u => _manual && u == _formatUrl
+            // У выбранной серии все текстовые книги получают один формат; у обычного списка ручной выбор относится к текущей ссылке.
+            FormatByUrl = Form.SeriesSelectionActive ? Form.SeriesFormats(_format) : urls.ToDictionary(u => u, u => _manual && u == _formatUrl
                 ? FormatSupport.Fit(_format, FormatSupport.IsComic(u), FormatSupport.IsAudio(u))
                 : FormatSupport.ForUrl(u, Settings.TextFormat)),
             // Для CBZ «без картинок» не применяется (см. DownloadManager.BuildOptions) — архив вышел бы пустым

@@ -14,7 +14,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.AuthorToday;
 
-public class AuthorTodayGetter(BookGetterConfig config) : GetterBase(config)
+public partial class AuthorTodayGetter(BookGetterConfig config) : GetterBase(config), IBookSeriesProvider
 {
     protected override Uri SystemUrl => new("https://author.today/");
 

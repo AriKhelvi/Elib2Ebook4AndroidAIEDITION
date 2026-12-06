@@ -23,6 +23,9 @@ internal sealed class LitresEditionMetadata
     [JsonPropertyName("additional_info")]
     public LitresArtAdditionalInfo AdditionalInfo { get; set; }
 
+    [JsonPropertyName("series")]
+    public LitresSeriesMetadata[] Series { get; set; }
+
     [JsonPropertyName("linked_arts")]
     public LitresEditionMetadata[] LinkedArts { get; set; } = [];
 

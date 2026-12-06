@@ -19,7 +19,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.Litres;
 
-public partial class LitresGetter(BookGetterConfig config) : GetterBase(config), IBookEditionProvider
+public partial class LitresGetter(BookGetterConfig config) : GetterBase(config), IBookEditionProvider, IBookSeriesProvider
 {
     private const string SECRET_KEY = "AsAAfdV000-1kksn6591x:[}A{}<><DO#Brn`BnB6E`^s\"ivP:RY'4|v\"h/r^]";
     private const string APP = "13";

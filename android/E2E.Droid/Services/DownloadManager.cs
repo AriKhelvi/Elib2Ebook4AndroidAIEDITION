@@ -244,6 +244,12 @@ public sealed class DownloadManager(
             return false;
         }
 
+        if (request.Urls.Any(BookSeriesService.IsSeriesUrl))
+        {
+            toasts.Show("Это ссылка на серию. Сначала выберите книги на главном экране.", ToastKind.Error, 8);
+            return false;
+        }
+
         // Атомарно занимаем запуск: двойное нажатие «Скачать» (или «Скачать заново» + авто-старт по ссылке
         // из «Поделиться») иначе запустило бы два задания, пока первое ждёт разрешений
         if (Interlocked.CompareExchange(ref _starting, 1, 0) != 0)
