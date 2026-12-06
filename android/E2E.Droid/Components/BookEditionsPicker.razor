@@ -1,0 +1,215 @@
+@using Elib2Ebook.Domain.Book
+@using Elib2Ebook.DomainServices.Getters
+@using Elib2Ebook.DomainServices.Misc
+@inject BookEditionService Editions
+@implements IDisposable
+
+@if (BookEditionService.CanLookup(Url))
+{
+    <section class="card" aria-labelledby="book-editions-title" aria-busy="@(_busy ? "true" : "false")">
+        <div class="card-body">
+            <h2 id="book-editions-title" class="card-title">Текст и аудио</h2>
+            <p class="card-subtitle">Найдите связанные издания и выберите, что скачать: текст, аудио или обе версии. Доступ к ним проверится при скачивании.</p>
+        </div>
+        <div class="card-actions">
+            <button type="button" class="btn btn-tonal" disabled="@(Disabled || _busy)" @onclick="Find">
+                @if (_busy)
+                {
+                    <span class="spinner" aria-hidden="true"></span>
+                }
+                else
+                {
+                    <Icon Name="search" Size="18" />
+                }
+                @(_busy ? "Ищу издания…" : "Найти текст и аудио")
+            </button>
+            @if (_busy)
+            {
+                <button type="button" class="btn btn-text" @onclick="CancelSearch">Отменить поиск</button>
+            }
+        </div>
+        @if (_items.Count > 0)
+        {
+            <div class="list" role="group" aria-label="Издания для скачивания">
+                @foreach (var item in _items)
+                {
+                    <label class="list-item two-line" @key="item.Edition.Url.AbsoluteUri">
+                        <input type="checkbox" class="checkbox" @bind="item.IsSelected" disabled="@(Disabled || _busy)" />
+                        <span class="list-item-text">
+                            <span class="list-item-headline wrap">@Title(item.Edition)</span>
+                            <span class="list-item-supporting">@KindLabel(item.Edition)@(item.Edition.IsOriginal ? " · Исходная ссылка" : "")</span>
+                            @if (!string.IsNullOrWhiteSpace(item.Edition.Author))
+                            {
+                                <span class="list-item-supporting">@LogText.Clean(item.Edition.Author)</span>
+                            }
+                            @if (item.Edition.Narrators?.Length > 0)
+                            {
+                                <span class="list-item-supporting">Читает: @LogText.Clean(string.Join(", ", item.Edition.Narrators))</span>
+                            }
+                            @if (Duration(item.Edition) is { } duration)
+                            {
+                                <span class="list-item-supporting">@duration</span>
+                            }
+                            @if (item.Edition.IsPreferred && !item.Edition.IsOriginal)
+                            {
+                                <span class="list-item-supporting"><strong>Связанная версия исходной книги</strong></span>
+                            }
+                        </span>
+                    </label>
+                }
+            </div>
+            <div class="card-actions">
+                <button type="button" class="btn btn-filled btn-block" disabled="@(Disabled || _busy || !_items.Any(item => item.IsSelected))" @onclick="UseSelected">Использовать выбранные</button>
+            </div>
+        }
+        @if (!string.IsNullOrEmpty(_message))
+        {
+            <p class="card-note standalone" role="status" aria-live="polite">@_message</p>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public string Url { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<IReadOnlyList<BookEdition>> Selected { get; set; }
+    [Parameter] public EventCallback<bool> BusyChanged { get; set; }
+
+    private List<EditionChoice> _items = [];
+    private string _parameterUrl;
+    private string _message;
+    private bool _busy;
+    private bool _disposed;
+    private long _generation;
+    private CancellationTokenSource _cancellation;
+    private TaskCompletionSource _searchFinished;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.Equals(_parameterUrl, Url, StringComparison.Ordinal))
+        {
+            _parameterUrl = Url;
+            await ResetAsync();
+        }
+        else if (Disabled && _busy)
+        {
+            await ResetAsync();
+        }
+    }
+
+    private async Task Find()
+    {
+        if (_disposed || Disabled || _busy || !BookEditionService.CanLookup(Url)) return;
+        var url = Url;
+        var generation = ++_generation;
+        var cancellation = new CancellationTokenSource();
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _searchFinished = finished;
+        _cancellation = cancellation;
+        _busy = true;
+        _items = [];
+        _message = null;
+        try
+        {
+            await BusyChanged.InvokeAsync(true);
+            var editions = await Editions.FindAsync(url, cancellation.Token);
+            if (!IsCurrent(generation, url, cancellation)) return;
+            _items = editions
+                .OrderBy(edition => edition.Kind == BookContentKind.Audio ? 1 : 0)
+                .Select(edition => new EditionChoice(edition)).ToList();
+            _message = _items.Count switch
+            {
+                0 => "Сайт не сообщил о связанных изданиях. Можно скачать исходную ссылку обычной кнопкой ниже.",
+                1 => "Других изданий для этой книги сайт не сообщил.",
+                _ => "Исходная версия уже отмечена. Остальные выберите сами."
+            };
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            if (IsCurrent(generation, url, cancellation))
+                _message = "Не удалось найти издания: " + LogText.Clean(error.Message);
+        }
+        finally
+        {
+            try
+            {
+                if (ReferenceEquals(_cancellation, cancellation))
+                {
+                    _cancellation = null;
+                    _busy = false;
+                    if (!_disposed) await BusyChanged.InvokeAsync(false);
+                }
+            }
+            finally
+            {
+                cancellation.Dispose();
+                if (ReferenceEquals(_searchFinished, finished)) _searchFinished = null;
+                finished.TrySetResult();
+            }
+        }
+    }
+
+    private bool IsCurrent(long generation, string url, CancellationTokenSource cancellation)
+        => !_disposed && !cancellation.IsCancellationRequested && generation == _generation &&
+           string.Equals(url, Url, StringComparison.Ordinal);
+
+    // Home вызывает сброс до проверки новой ссылки: входящее «Поделиться» может сразу запускать скачивание.
+    public async Task ResetAsync()
+    {
+        if (_disposed) return;
+        _generation++;
+        var finished = _searchFinished?.Task;
+        _cancellation?.Cancel();
+        _items = [];
+        _message = null;
+        StateHasChanged();
+        // Сервис освобождает общую операцию после отмены. Иначе автозапуск новой ссылки может
+        // получить «дождитесь диагностики», хотя старый поиск на экране уже исчез.
+        if (finished != null) await finished;
+    }
+
+    private async Task CancelSearch()
+    {
+        var url = Url;
+        var generation = _generation + 1;
+        await ResetAsync();
+        if (!_disposed && generation == _generation && string.Equals(url, Url, StringComparison.Ordinal))
+            _message = "Поиск отменён.";
+    }
+
+    private Task UseSelected()
+    {
+        if (_disposed || Disabled || _busy) return Task.CompletedTask;
+        IReadOnlyList<BookEdition> selected = _items.Where(item => item.IsSelected).Select(item => item.Edition).ToArray();
+        return selected.Count > 0 ? Selected.InvokeAsync(selected) : Task.CompletedTask;
+    }
+
+    private static string Title(BookEdition edition)
+        => string.IsNullOrWhiteSpace(edition.Title) ? "Без названия" : LogText.Clean(edition.Title);
+
+    private static string KindLabel(BookEdition edition)
+        => edition.Kind == BookContentKind.Audio ? "Аудиокнига · ZIP с треками" : "Текстовая книга";
+
+    private static string Duration(BookEdition edition)
+    {
+        if (edition.DurationSeconds is not { } seconds || !double.IsFinite(seconds) || seconds <= 0) return null;
+        var minutes = Math.Ceiling(seconds / 60);
+        var hours = Math.Floor(minutes / 60);
+        return hours > 0 ? $"{hours:0} ч {minutes % 60:0} мин" : $"{minutes:0} мин";
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _generation++;
+        _cancellation?.Cancel();
+        // Источник освобождает Find после завершения: сервис ещё может обращаться к его токену.
+    }
+
+    private sealed class EditionChoice(BookEdition edition)
+    {
+        public BookEdition Edition { get; } = edition;
+        public bool IsSelected { get; set; } = edition.IsOriginal;
+    }
+}

@@ -25,6 +25,24 @@ public class BookriverGetter(BookGetterConfig config) : GetterBase(config)
     protected override string GetId(Uri url)
         => url.GetSegment(2);
 
+    public override Task AuthorizeBrowserSession()
+    {
+        var session = BrowserSiteSession.FromSiteAuthSession(Config.Options.SiteSession)
+            ?? throw new InvalidOperationException("Не найден браузерный сеанс BookRiver.");
+        var authorization = session.Scopes.FirstOrDefault(scope => scope.Origin == _apiUrl.GetLeftPart(UriPartial.Authority))?
+            .Headers.FirstOrDefault(header => header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)).Value;
+        // Тот же токен, который существующий вход помещает в authToken сайта и Bearer API.
+        var cookieToken = Config.GetBrowserCookie(SystemUrl, "authToken");
+        if (string.IsNullOrWhiteSpace(authorization) && !string.IsNullOrWhiteSpace(cookieToken))
+            authorization = "Bearer " + Uri.UnescapeDataString(cookieToken);
+        if (!AuthenticationHeaderValue.TryParse(authorization, out var bearer) ||
+            !bearer.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(bearer.Parameter) || bearer.Parameter.Any(char.IsWhiteSpace))
+            throw new InvalidOperationException("В сеансе BookRiver не найден токен входа. Войдите на сайте и перехватите сеанс заново либо сохраните логин и пароль.");
+        Config.SetBrowserApiHeader(SystemUrl, _apiUrl, "Authorization", "Bearer " + bearer.Parameter);
+        _token = bearer.Parameter;
+        return Task.CompletedTask;
+    }
+
     public override async Task Authorize()
     {
         if (!Config.HasCredentials)

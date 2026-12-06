@@ -27,4 +27,16 @@ internal class LitresArt
 
     [JsonPropertyName("art_type")]
     public LitresArtTypeEnum ArtType { get; set; }
+
+    [JsonPropertyName("additional_info")]
+    public LitresArtAdditionalInfo AdditionalInfo { get; set; }
+
+    [JsonPropertyName("language_code")]
+    public string Language { get; set; }
+}
+
+internal class LitresArtAdditionalInfo
+{
+    [JsonPropertyName("current_pages_or_seconds")]
+    public double? PagesOrSeconds { get; set; }
 }

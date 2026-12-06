@@ -3,9 +3,20 @@
 @inject ToastService Toasts
 
 <div class="litnet-login-panel">
-    <h3 class="section-label">Litnet</h3>
-    <p class="supporting-text" role="status">@(!_ready ? "Проверяю сохранённый вход…" : LitnetAuth.HasSession ? "Вход выполнен. Доступные аккаунту книги можно скачивать." : "Для купленных книг войдите в свой аккаунт Litnet.")</p>
-    <p class="card-note">Вход откроется на сайте id.litnet.com. Пароль в приложении не сохраняется.</p>
+    @if (ShowTitle) { <h3 class="section-label">Litnet</h3> }
+    <p class="supporting-text" role="status">@(!_ready ? "Проверяю сохранённый вход…" : LitnetAuth.HasSession ? "Сохранённый вход выбран для скачивания." : "Для купленных книг войдите в свой аккаунт Litnet.")</p>
+    <p class="card-note">Войдите на id.litnet.com во встроенном браузере, затем нажмите «Перехватить токен». Пароль из формы не считывается.</p>
+    @if (_accounts.Count > 0)
+    {
+        <label class="text-field select-field">
+            <span class="text-field-label">Аккаунт Litnet</span>
+            <select class="text-field-input" value="@LitnetAuth.SelectedAccountId" disabled="@_working" @onchange="SelectAccount">
+                <option value="">Аккаунт не выбран</option>
+                @foreach (var account in _accounts) { <option value="@account.Id">@account.Name</option> }
+            </select>
+            <Icon Name="chevron" Class="select-field-icon" />
+        </label>
+    }
     @if (_error != null)
     {
         <p class="supporting-text" role="alert">@_error</p>
@@ -17,24 +28,26 @@
     }
     <div class="row">
         <button type="button" class="btn btn-tonal" disabled="@(_working || LitnetAuth.IsBusy)" @onclick="SignIn">
-            <Icon Name="person" Size="18" />@(LitnetAuth.IsBusy ? "Выполняется вход…" : LitnetAuth.HasSession ? "Сменить аккаунт" : "Войти в Litnet")
+            <Icon Name="globe" Size="18" />@(LitnetAuth.IsBusy ? "Открыт браузер…" : "Открыть сайт во встроенном браузере")
         </button>
-        @if (LitnetAuth.HasSession || LitnetAuth.NeedsSignOutRetry)
+        @if (LitnetAuth.HasSession || LitnetAuth.SelectedAccountId != null || LitnetAuth.NeedsSignOutRetry)
         {
-            <button type="button" class="btn btn-text" disabled="@_working" @onclick="SignOut">Выйти</button>
+            <button type="button" class="btn btn-text" disabled="@_working" @onclick="SignOut">Удалить выбранный вход</button>
         }
     </div>
 </div>
 
 @code {
+    [Parameter] public bool ShowTitle { get; set; } = true;
     private bool _ready;
     private bool _working;
     private string _error;
+    private IReadOnlyList<SiteAccount> _accounts = [];
 
     protected override async Task OnInitializedAsync()
     {
         LitnetAuth.Changed += OnChanged;
-        try { await LitnetAuth.InitializeAsync(); }
+        try { await LitnetAuth.InitializeAsync(); _accounts = await LitnetAuth.GetAccountsAsync(); }
         catch (Exception error) { _error = Message(error); }
         _ready = true;
     }
@@ -78,6 +91,15 @@
         or System.Net.Http.HttpRequestException or TimeoutException or System.IO.InvalidDataException
         ? error.Message : "Не удалось выполнить вход в Litnet. Повторите попытку.";
 
-    private void OnChanged() => InvokeAsync(StateHasChanged);
+    private async Task SelectAccount(ChangeEventArgs args)
+    {
+        _working = true;
+        _error = null;
+        try { await LitnetAuth.SelectAccountAsync(string.IsNullOrEmpty(args.Value?.ToString()) ? null : args.Value.ToString()); }
+        catch (Exception error) { _error = Message(error); }
+        finally { _working = false; }
+    }
+
+    private void OnChanged() => InvokeAsync(async () => { _accounts = await LitnetAuth.GetAccountsAsync(); StateHasChanged(); });
     public void Dispose() => LitnetAuth.Changed -= OnChanged;
 }

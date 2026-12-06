@@ -49,6 +49,9 @@ public static class SupportedSites
     /// <summary>Сайты из README плюс сайты, которые ядро умеет, но в README их нет (с пометками).</summary>
     public static IReadOnlyList<SiteEntry> Sites => _sites ??= Resolve(GetterResolver.GetterTypes);
 
+    /// <summary>Зеркало может использовать только реально включённый в APK загрузчик.</summary>
+    public static IReadOnlyList<SiteEntry> MirrorCandidates => Sites.Where(site => site.HasGetter).ToArray();
+
     /// <summary>Отключённые сайты с причинами — для пояснения во вкладке «Сайты».</summary>
     public static IReadOnlyDictionary<string, string> Disabled => _disabled;
 

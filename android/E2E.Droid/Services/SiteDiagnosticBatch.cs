@@ -2,10 +2,11 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using Elib2Ebook.DomainServices.Getters;
+using Elib2Ebook.DomainServices.Misc;
 
 namespace E2E.Droid.Services;
 
-public enum SiteDiagnosticStatus { Ok, Warning, AccessRestricted, Timeout, Error, Skipped, Cancelled, ExampleUnavailable, NetworkError }
+public enum SiteDiagnosticStatus { Ok, Warning, AccessRestricted, Timeout, Error, Skipped, Cancelled, ExampleUnavailable, NetworkError, ServerError }
 
 public sealed record SiteProbeOutcome(SiteDiagnosticStatus Status, string Detail);
 
@@ -20,6 +21,7 @@ public sealed record SiteDiagnosticResult(SiteDiagnosticCase Case, SiteDiagnosti
         SiteDiagnosticStatus.Error => "Ошибка",
         SiteDiagnosticStatus.ExampleUnavailable => "Пример недоступен",
         SiteDiagnosticStatus.NetworkError => "Ошибка сети/TLS",
+        SiteDiagnosticStatus.ServerError => "Ошибка сервера",
         SiteDiagnosticStatus.Skipped => "Пропуск",
         _ => "Отменено"
     };
@@ -83,7 +85,9 @@ public static class SiteDiagnosticBatch
     public static SiteProbeOutcome ClassifyFailure(Exception error)
     {
         if (SiteRateLimitScope.IsRateLimited(error))
-            return new(SiteDiagnosticStatus.AccessRestricted, "HTTP 429: сайт ограничил частоту запросов; оставшиеся примеры этого сайта пропускаются до следующего запуска");
+            return new(SiteDiagnosticStatus.AccessRestricted, $"HTTP {SiteRateLimitScope.LimitStatus(error)}: сайт ограничил частоту запросов; оставшиеся примеры этого сайта пропускаются до следующего запуска");
+        if (error is AudioDownloadNotAllowedException)
+            return new(SiteDiagnosticStatus.Skipped, "Карточка оказалась аудиокнигой. Короткая диагностика глав не скачивает аудиокниги целиком; проверяйте их обычным скачиванием с подробным журналом.");
         if (error is SiteAccessException access)
             return new(SiteDiagnosticStatus.AccessRestricted, access.Reason == SiteAccessReason.AgeConfirmationRequired
                 ? "Возрастное ограничение 18+: требуется вход; анонимная диагностика не использует сохранённые учётные данные"
@@ -94,6 +98,8 @@ public static class SiteDiagnosticBatch
             return new(SiteDiagnosticStatus.AccessRestricted, $"HTTP {(int)http.StatusCode.Value}: сайт ограничил доступ; анонимная проба не доказывает дефект загрузчика");
         if (error is HttpRequestException unavailable && unavailable.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
             return new(SiteDiagnosticStatus.ExampleUnavailable, $"HTTP {(int)unavailable.StatusCode.Value}: пример или ресурс книги недоступен/удалён; это не доказывает поломку загрузчика или закрытие сайта");
+        if (error is HttpRequestException server && (int?)server.StatusCode is >= 500 and <= 599)
+            return new(SiteDiagnosticStatus.ServerError, $"HTTP {(int)server.StatusCode.Value}: сервер вернул ошибку; пример не проверен. Такой ответ сам по себе не доказывает дефект загрузчика");
         if (error.InnerException != null)
         {
             var nested = ClassifyFailure(error.InnerException);
@@ -122,7 +128,7 @@ public static class SiteDiagnosticBatch
         return $"Сайтов {results.Select(result => result.Case.SiteHost).Distinct(StringComparer.OrdinalIgnoreCase).Count()}, примеров {results.Count}: " +
                $"завершено проб {results.Count - skipped - cancelled}; OK {Count(SiteDiagnosticStatus.Ok)}, предупреждений {Count(SiteDiagnosticStatus.Warning)}, " +
                $"вход/ограничение {Count(SiteDiagnosticStatus.AccessRestricted)}, пример недоступен {Count(SiteDiagnosticStatus.ExampleUnavailable)}, " +
-               $"сеть/TLS {Count(SiteDiagnosticStatus.NetworkError)}, таймаутов {Count(SiteDiagnosticStatus.Timeout)}, ошибок {Count(SiteDiagnosticStatus.Error)}, " +
+               $"сеть/TLS {Count(SiteDiagnosticStatus.NetworkError)}, ошибок сервера {Count(SiteDiagnosticStatus.ServerError)}, таймаутов {Count(SiteDiagnosticStatus.Timeout)}, ошибок {Count(SiteDiagnosticStatus.Error)}, " +
                $"пропущено {skipped}, отменено {cancelled}";
     }
 

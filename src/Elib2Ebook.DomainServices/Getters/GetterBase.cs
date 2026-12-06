@@ -51,11 +51,15 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
     /// <summary>Обязательная страница комикса: ошибка не должна превращаться в пропуск изображения.</summary>
     protected Task<TempFile> SaveRequiredImage(Uri uri) => SaveImageCore(uri, required: true);
 
+    /// <summary>Предел сетевого ожидания необязательной картинки, без паузы очереди.</summary>
+    protected virtual TimeSpan OptionalImageTimeout => TimeSpan.FromSeconds(30);
+
     private async Task<TempFile> SaveImageCore(Uri uri, bool required)
     {
         var label = uri.Scheme == "data" ? "встроенное изображение" : LogText.Clean(uri.ToString());
         try
         {
+            Config.CancellationToken.ThrowIfCancellationRequested();
             Config.Logger.LogInformation($"Загружаю картинку {label}");
             if (uri.Scheme == "data")
             {
@@ -81,12 +85,26 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
                 return embedded;
             }
             if (uri.Scheme is not ("http" or "https")) throw new FormatException("Неподдерживаемая схема адреса изображения");
-            using var response = await Config.Client.SendWithTriesAsync(() =>
+            var imageTimeout = OptionalImageTimeout;
+            if (Config.Client.Timeout != Timeout.InfiniteTimeSpan && Config.Client.Timeout < imageTimeout)
+                imageTimeout = Config.Client.Timeout;
+            var imageBudget = required ? null : new RequestPolicyHandler.ImageRequestBudget(imageTimeout);
+            var imageClient = required ? Config.Client : Config.OptionalImageClient;
+            using var response = await imageClient.SendWithTriesAsync(() =>
             {
                 var request = GetImageRequestMessage(uri);
+                // Переопределения GetImageRequestMessage могли полагаться на default headers
+                // основного клиента. Копируем актуальные значения, не заменяя заголовки запроса.
+                foreach (var header in Config.Client.DefaultRequestHeaders)
+                    if (!request.Headers.Contains(header.Key))
+                        request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                if (request.RequestUri is { IsAbsoluteUri: false } && Config.Client.BaseAddress != null)
+                    request.RequestUri = new Uri(Config.Client.BaseAddress, request.RequestUri);
                 RequestPolicyHandler.ScopeImageCredentials(request, SystemUrl, uri);
+                if (imageBudget != null) RequestPolicyHandler.SetOptionalImageTimeout(request, imageBudget);
                 return request;
-            });
+            }, cancellationToken: Config.CancellationToken,
+                completionOption: required ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead);
             response.EnsureDownloadSuccess();
             if (response.Content.Headers.ContentType?.MediaType is "text/html" or "application/json")
                 throw new FormatException("Сайт вернул страницу ошибки вместо изображения");
@@ -106,11 +124,18 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
             Config.Logger.LogInformation($"Загружена картинка {label}");
             return image;
         }
+        catch (OperationCanceledException ex) when (!required && !Config.CancellationToken.IsCancellationRequested && ex.InnerException is TimeoutException)
+        {
+            Config.Logger.LogWarning("Не удалось загрузить изображение {Image}: истекло время ожидания. Книга будет сохранена без этой картинки.", label);
+            return null;
+        }
         catch (OperationCanceledException) { throw; }
         // После ограничения частоты нельзя продолжать закачку остальных картинок как после обычного 404.
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests) { throw; }
+        catch (SiteRequestLimitException) { throw; }
         catch (Exception ex)
         {
+            Config.CancellationToken.ThrowIfCancellationRequested();
             Config.Logger.LogWarning($"Не удалось загрузить изображение {label}: {LogText.Clean(ex.Message)}");
             if (required) throw;
             return null;
@@ -124,6 +149,9 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
     /// <param name="baseUri"></param>
     protected virtual async Task<IEnumerable<TempFile>> GetImages(HtmlDocument doc, Uri baseUri)
     {
+        // В CBZ картинки составляют саму книгу. Общий HTML-загрузчик используется
+        // и MangaLib, и текстовыми сайтами: страницы архива пропускать нельзя.
+        var required = Config.Options.Format?.Contains("cbz", StringComparer.OrdinalIgnoreCase) == true;
         var images = new ConcurrentBag<Tuple<TempFile, int>>();
         var toRemove = new ConcurrentBag<HtmlNode>();
         var tuples = doc.QuerySelectorAll("img, image").Select((img, i) => Tuple.Create(img, i));
@@ -153,7 +181,7 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
                     return;
                 }
 
-                var image = await SaveImage(uri);
+                var image = required ? await SaveRequiredImage(uri) : await SaveImage(uri);
                 if (image == null)
                 {
                     toRemove.Add(img);
@@ -174,6 +202,12 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
     }
 
     public virtual Task Authorize()
+    {
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Подготавливает загрузчик к сохранённому сеансу браузера без повторного входа.</summary>
+    public virtual Task AuthorizeBrowserSession()
     {
         return Task.CompletedTask;
     }
@@ -227,7 +261,7 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         return doc;
     }
 
-    protected async Task<IEnumerable<Chapter>> FillChaptersFromEpub(TempFile shortFile)
+    protected async Task<IEnumerable<Chapter>> FillChaptersFromEpub(TempFile shortFile, bool splitNumberedHeadings = false)
     {
         var result = new List<Chapter>();
         if (Config.Options.NoChapters)
@@ -264,34 +298,66 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         }
         else
         {
-            Config.Logger.LogInformation($"Загружаю главу {epubBook.Title.CoverQuotes()}");
-
-            var sb = new StringBuilder();
-            foreach (var textFile in epubBook.SpecialResources.HtmlInReadingOrder)
+            // Отсутствие распознанного оглавления не отменяет границы файлов в spine.
+            // Сохраняем их по порядку чтения, не угадывая разделы внутри одного HTML.
+            var textFiles = epubBook.SpecialResources.HtmlInReadingOrder.ToList();
+            var skippedAnchors = new List<HtmlNode>();
+            for (var index = 0; index < textFiles.Count; index++)
             {
+                var textFile = textFiles[index];
                 var textFileDoc = EpubImportLinks.Parse(textFile.TextContent);
                 var body = textFileDoc.DocumentNode.QuerySelector("body");
-                if (body != null)
+                var sourceContent = body ?? textFileDoc.DocumentNode;
+                var heading = sourceContent.Descendants().FirstOrDefault(node =>
+                    node.Name is "h1" or "h2" or "h3" or "h4" or "h5" or "h6"
+                    && !string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(node.InnerText)));
+                var title = WebUtility.HtmlDecode(heading?.InnerText
+                    ?? textFileDoc.QuerySelector("head title")?.InnerText)?.Trim();
+                if (string.IsNullOrWhiteSpace(title))
+                    title = textFiles.Count == 1 && !string.IsNullOrWhiteSpace(epubBook.Title)
+                        ? epubBook.Title : $"Раздел {index + 1}";
+
+                var content = EpubImportLinks.Parse(sourceContent.InnerHtml);
+                var images = (await GetImages(content, epubBook)).ToList();
+                // Пустой служебный файл или обложка после выключения картинок не являются главой.
+                // Изобразительные разделы сохраняем, если их содержимое осталось доступно.
+                if (string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(content.DocumentNode.InnerText))
+                    && content.QuerySelector("img, svg, math, video, audio, object") == null)
                 {
-                    textFileDoc = EpubImportLinks.Parse(body.InnerHtml);
+                    // Ссылки на пропущенную пустую страницу должны вести в ближайший раздел.
+                    foreach (var node in content.DocumentNode.Descendants())
+                    {
+                        var attributes = node.Attributes.Where(attribute => attribute.Name == "id"
+                            || node.Name == "a" && attribute.Name == "name").ToArray();
+                        if (attributes.Length == 0) continue;
+                        var anchor = content.CreateElement(node.Name == "a" ? "a" : "span");
+                        foreach (var attribute in attributes) anchor.SetAttributeValue(attribute.Name, attribute.Value);
+                        skippedAnchors.Add(anchor);
+                    }
+                    continue;
                 }
 
-                sb.Append(textFileDoc.DocumentNode.InnerHtml);
+                foreach (var anchor in skippedAnchors.AsEnumerable().Reverse()) content.DocumentNode.PrependChild(anchor);
+                skippedAnchors.Clear();
+
+                Config.Logger.LogInformation($"Загружаю главу {title.CoverQuotes()}");
+                ChapterContentCleaner.RemoveLeadingTitle(content.DocumentNode, title);
+                EpubImportLinks.RemoveClonedAnchors(content, importedLinks);
+                result.Add(new Chapter
+                {
+                    Title = title, Images = images, Content = content.DocumentNode.InnerHtml
+                });
             }
-
-            var chapter = new Chapter
+            if (skippedAnchors.Count > 0 && result.Count > 0)
             {
-                Title = epubBook.Title
-            };
-
-            var content = EpubImportLinks.Parse(sb.ToString());
-            chapter.Images = await GetImages(content, epubBook);
-            ChapterContentCleaner.RemoveLeadingTitle(content.DocumentNode, chapter.Title);
-            chapter.Content = content.DocumentNode.InnerHtml;
-            result.Add(chapter);
+                var content = EpubImportLinks.Parse(string.Empty);
+                foreach (var anchor in skippedAnchors) content.DocumentNode.AppendChild(anchor);
+                EpubImportLinks.RemoveClonedAnchors(content, importedLinks);
+                result[^1].Content += content.DocumentNode.InnerHtml;
+            }
         }
 
-        return result;
+        return splitNumberedHeadings ? EpubChapterSplitter.Split(result, epubBook.Title) : result;
     }
 
     private async Task<IEnumerable<TempFile>> GetImages(HtmlDocument doc, EpubBook book)
@@ -301,27 +367,27 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         {
             if (Config.Options.NoImage)
             {
-                img.Remove();
+                RemoveImageKeepingAnchor(img);
                 continue;
             }
 
             var path = img.Attributes["src"]?.Value;
             if (string.IsNullOrWhiteSpace(path))
             {
-                img.Remove();
+                RemoveImageKeepingAnchor(img);
                 continue;
             }
 
             var t = book.Resources.Images.FirstOrDefault(i => i.AbsolutePath.EndsWith(path.Trim('.')));
             if (t == null)
             {
-                img.Remove();
+                RemoveImageKeepingAnchor(img);
                 continue;
             }
 
             if (t.Content == null || t.Content.Length == 0)
             {
-                img.Remove();
+                RemoveImageKeepingAnchor(img);
                 continue;
             }
 
@@ -331,6 +397,17 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         }
 
         return images;
+    }
+
+    private static void RemoveImageKeepingAnchor(HtmlNode image)
+    {
+        if (image.Attributes["id"] is { } id)
+        {
+            var anchor = image.OwnerDocument.CreateElement("span");
+            anchor.SetAttributeValue("id", id.Value);
+            image.ParentNode.ReplaceChild(anchor, image);
+        }
+        else image.Remove();
     }
 
     protected IEnumerable<T> SliceToc<T>(ICollection<T> toc, Func<T, string> selector)
@@ -352,17 +429,20 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         }
 
         IEnumerable<T> selected;
+        var firstPosition = 1;
         if (start.HasValue && end.HasValue)
         {
             var startIndex = start.Value >= 0 ? start.Value : toc.Count + start.Value + 1;
             var endIndex = end.Value >= 0 ? end.Value : toc.Count + end.Value;
 
             selected = toc.Skip(startIndex - 1).Take(endIndex - startIndex + 1);
+            firstPosition = Math.Max(1, startIndex);
         }
         else if (start.HasValue)
         {
             var startIndex = start.Value >= 0 ? start.Value : toc.Count + start.Value + 1;
             selected = toc.Skip(startIndex - 1);
+            firstPosition = Math.Max(1, startIndex);
         }
         else if (end.HasValue)
         {
@@ -373,8 +453,19 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
 
         // Проверяем оглавление до первого запроса главы, чтобы не тратить трафик
         // и не превращать превышение лимита в молча обрезанную книгу.
-        Config.ValidateSelectedChapterCount?.Invoke(selected.Count());
-        return selected;
+        var chapters = selected.ToList();
+        Config.ValidateSelectedChapterCount?.Invoke(chapters.Count);
+        // Не пересчитываем диапазон после загрузки: отказ одной главы не должен
+        // превратить выбранные 101–200 в ошибочную подпись 1–99.
+        Config.Options.SelectedChapterRange = chapters.Count > 0 &&
+            (start.HasValue || end.HasValue || startName.Length > 0 || endName.Length > 0)
+            ? new ChapterSelection(firstPosition, firstPosition + chapters.Count - 1,
+                selector(chapters[0]), selector(chapters[^1]))
+            : null;
+        Config.Logger?.LogDebug("Оглавление: найдено {Total}; выбрано {Selected}; позиции {First}–{Last}; названия {FirstTitle} / {LastTitle}",
+            toc.Count, chapters.Count, firstPosition, firstPosition + chapters.Count - 1,
+            chapters.Count == 0 ? null : selector(chapters[0]), chapters.Count == 0 ? null : selector(chapters[^1]));
+        return chapters;
     }
 
     private static HtmlDocument GetContent(EpubBook epubBook, EpubChapter epubChapter)

@@ -34,7 +34,7 @@ public abstract class BuilderBase(Options options, ILogger logger)
     /// <param name="book"></param>
     /// <returns></returns>
     protected virtual string GetTitle(Book book)
-        => BookNameBuilder.Build(Options.BookNamePattern, book).Crop(100);
+        => BookNameBuilder.BuildFileStem(Options.BookNamePattern, book, Options.SelectedChapterRange);
 
     /// <summary>
     ///  Создание  файла

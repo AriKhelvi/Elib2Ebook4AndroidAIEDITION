@@ -113,14 +113,16 @@ public sealed class TemporaryWorkspaceTests : IDisposable
         Assert.True(File.Exists(book.Cover.FilePath));
     }
 
-    [Fact]
-    public async Task DiagnosticReportExportSurvivesLateCleanupAndRemovesItsOwnWorkspaceAfterSaving()
+    [Theory]
+    [InlineData("")]
+    [InlineData("diagnostics")]
+    public async Task DiagnosticReportExportSurvivesLateCleanupAndRemovesItsOwnWorkspaceAfterSaving(string subfolder)
     {
         var storage = new ReportStorage();
         var runner = new DiagnosticsRunner(null, storage, null, null, null, storage);
         var method = typeof(DiagnosticsRunner).GetMethod("SaveTextAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
 
-        var saved = await (Task<SavedFile>)method.Invoke(runner, ["report.txt", new[] { "Проверка" }])!;
+        var saved = await (Task<SavedFile>)method.Invoke(runner, ["report.txt", new[] { "Проверка" }, storage, subfolder])!;
 
         Assert.NotNull(saved);
         Assert.Equal("Проверка", storage.Text.Trim());
@@ -163,7 +165,7 @@ public sealed class TemporaryWorkspaceTests : IDisposable
             WriteFile(Path.Combine(FileSystem.CacheDirectory, "unrelated-cache/file"));
             DownloadManager.CleanupLeftovers();
             Directory.Delete(FileSystem.CacheDirectory, recursive: true);
-            var path = Assert.Single(Directory.EnumerateFiles(sourceDir));
+            var path = Assert.Single(Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories));
             Text = await File.ReadAllTextAsync(path, cancellationToken);
             return [decorate(new SavedFile { Name = Path.GetFileName(path), Uri = "content://test/report" })];
         }

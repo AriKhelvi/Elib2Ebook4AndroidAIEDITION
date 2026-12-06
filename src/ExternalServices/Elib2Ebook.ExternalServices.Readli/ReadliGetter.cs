@@ -17,10 +17,14 @@ public class ReadliGetter(BookGetterConfig config) : GetterBase(config)
     // cloudflare :(
     private readonly Uri _host = new("https://213.227.140.81/");
 
+    // Сеанс браузера и выбранное зеркало привязаны к домену, а не к прежнему IP-обходу.
+    private bool UseDomainRouting => Config.Options.SiteSession?.Kind == BrowserSiteSession.Kind || Config.MirrorRoute != null;
+    private Uri ConnectionUrl(Uri url) => url.ReplaceHost(UseDomainRouting ? SystemUrl.Host : _host.Host);
+
     public override async Task Init()
     {
         await base.Init();
-        Config.Client.DefaultRequestHeaders.Add("Host", SystemUrl.Host);
+        if (!UseDomainRouting) Config.Client.DefaultRequestHeaders.Add("Host", SystemUrl.Host);
     }
 
     protected override HttpRequestMessage GetImageRequestMessage(Uri uri)
@@ -28,7 +32,7 @@ public class ReadliGetter(BookGetterConfig config) : GetterBase(config)
         var request = base.GetImageRequestMessage(uri);
         // SaveImage получает публичный адрес: он нужен для проверки TLS и области действия заголовков.
         // Меняем только адрес соединения для собственного HTTPS-хоста; внешние изображения не перенаправляем.
-        if (uri.Scheme == SystemUrl.Scheme && uri.IdnHost == SystemUrl.IdnHost && uri.Port == SystemUrl.Port)
+        if (!UseDomainRouting && uri.Scheme == SystemUrl.Scheme && uri.IdnHost == SystemUrl.IdnHost && uri.Port == SystemUrl.Port)
         {
             request.RequestUri = uri.ReplaceHost(_host.Host);
             request.Headers.Host = SystemUrl.Host;
@@ -101,12 +105,12 @@ public class ReadliGetter(BookGetterConfig config) : GetterBase(config)
     {
         if (GetId(url).StartsWith("chitat-online", StringComparison.InvariantCultureIgnoreCase))
         {
-            var doc = await Config.Client.GetHtmlDocWithTriesAsync(SystemUrl.MakeRelativeUri($"/chitat-online/?b={GetBookId(url)}").ReplaceHost(_host.Host));
+            var doc = await Config.Client.GetHtmlDocWithTriesAsync(ConnectionUrl(SystemUrl.MakeRelativeUri($"/chitat-online/?b={GetBookId(url)}")));
             var href = doc.QuerySelector("h1 a").Attributes["href"].Value;
-            return url.MakeRelativeUri(href).ReplaceHost(_host.Host);
+            return ConnectionUrl(url.MakeRelativeUri(href));
         }
 
-        return url.ReplaceHost(_host.Host);
+        return ConnectionUrl(url);
     }
 
     private Task<TempFile> GetCover(HtmlNode doc, Uri bookUri)
@@ -142,7 +146,7 @@ public class ReadliGetter(BookGetterConfig config) : GetterBase(config)
 
     private async Task<HtmlDocument> GetChapter(string bookId, int page)
     {
-        using var response = await Config.Client.GetWithTriesAsync(SystemUrl.MakeRelativeUri($"/chitat-online/?b={bookId}&pg={page}").ReplaceHost(_host.Host));
+        using var response = await Config.Client.GetWithTriesAsync(ConnectionUrl(SystemUrl.MakeRelativeUri($"/chitat-online/?b={bookId}&pg={page}")));
         response.EnsureDownloadSuccess();
         await using var stream = await response.Content.ReadAsStreamAsync(Config.CancellationToken);
         return stream.AsHtmlDoc();

@@ -1,0 +1,216 @@
+@implements IAsyncDisposable
+@inject OwnerDiagnosticsService OwnerDiagnostics
+@inject ILogStorage LogStorage
+@inject IJSRuntime Js
+
+<div class="list-item two-line">
+    <span class="list-item-leading"><Icon Name="lock" /></span>
+    <span class="list-item-text">
+        <span class="list-item-headline">Полный журнал для владельца</span>
+        <span class="list-item-supporting">@(OwnerDiagnostics.IsEnabled ? "Включён · журналы сохраняются автоматически" : "Выключен · включение по паролю экспорта входов")</span>
+    </span>
+</div>
+<p class="supporting-text flush">
+    Для проверки на своих устройствах. Записывает полные данные новых скачиваний, диагностик и проверок входа:
+    адреса, заголовки, тела запросов и ответов, ошибки. В записи могут быть пароли, cookies, токены и содержимое книг.
+    Внутренние запросы страницы во встроенном браузере могут не попасть в журнал.
+    Режим действует до выключения или перезапуска приложения. Большие книги увеличивают размер журнала.
+    После скачивания, диагностики и проверки входа или зеркала приватные TXT и ZIP автоматически сохраняются
+    в «@LogStorage.DestinationLabel», в том числе при ошибке или отмене. Выключение режима сохраняет последний снимок.
+</p>
+@if (!string.IsNullOrEmpty(OwnerDiagnostics.LastAutoSaveError))
+{
+    <p class="account-export-error" role="alert">@OwnerDiagnostics.LastAutoSaveError</p>
+}
+@if (OwnerDiagnostics.LastAutoSavedArchive is { } autoSaved)
+{
+    <p class="supporting-text flush" role="status">Последний автоматически сохранённый архив: @autoSaved.Name</p>
+}
+@if (OwnerDiagnostics.HasCaptureErrors)
+{
+    <p class="account-export-error" role="alert">Не все данные удалось записать. Проверьте свободное место; подробности — в приватном архиве.</p>
+}
+@if (OwnerDiagnostics.IsEnabled)
+{
+    <button type="button" class="btn btn-filled btn-block" disabled="@_busy" @onclick="Disable">
+        Выключить полный журнал
+    </button>
+}
+else
+{
+    <button type="button" class="btn btn-outlined btn-block" disabled="@_busy" @onclick="() => Open(Operation.Enable)">
+        <Icon Name="lock" Size="18" />Включить полный журнал
+    </button>
+}
+@if (OwnerDiagnostics.HasCapture)
+{
+    <div class="card-actions compact">
+        <button type="button" class="btn btn-tonal" disabled="@(_busy || OwnerDiagnostics.IsEnabled)" @onclick="() => Open(Operation.Export)">
+            <Icon Name="log" Size="18" />Сохранить приватный ZIP
+        </button>
+        <button type="button" class="btn btn-text" disabled="@(_busy || OwnerDiagnostics.IsEnabled)" @onclick="() => Open(Operation.Clear)">
+            Удалить приватные журналы
+        </button>
+    </div>
+    <p class="supporting-text flush">
+        Исходные записи остаются внутри приложения. После выключения режима можно повторно сохранить все накопленные журналы одним архивом.
+        Приватные TXT и ZIP не зашифрованы и могут содержать доступ к аккаунтам — передавайте их только лично доверенному человеку, не публикуйте в чате.
+        Обычные журналы по-прежнему скрывают данные входа.
+    </p>
+}
+@if (!string.IsNullOrEmpty(_status))
+{
+    <p class="supporting-text flush list-item-supporting" role="status">@_status</p>
+}
+@if (_savedFile != null)
+{
+    <button type="button" class="btn btn-text" disabled="@_busy" @onclick="Share">
+        <Icon Name="share" Size="18" />Поделиться приватным ZIP
+    </button>
+}
+
+<dialog @ref="_dialog" class="account-export-dialog" aria-labelledby="owner-diagnostics-title" aria-describedby="owner-diagnostics-description" data-busy="@(_busy ? "true" : "false")">
+    <form @onsubmit="Execute" @onsubmit:preventDefault>
+        <Icon Name="lock" />
+        <h2 id="owner-diagnostics-title">@DialogTitle</h2>
+        <p id="owner-diagnostics-description" class="supporting-text flush">@DialogDescription</p>
+        <label class="text-field">
+            <span class="text-field-label">Пароль экспорта входов</span>
+            <input class="text-field-input" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"
+                   maxlength="256" disabled="@_busy" autofocus @bind="_password" @bind:event="oninput" />
+        </label>
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <p class="account-export-error" role="alert">@_error</p>
+        }
+        @if (_busy)
+        {
+            <p class="progress-status" role="status"><span class="spinner" aria-hidden="true"></span>@BusyDescription</p>
+        }
+        <div class="card-actions compact">
+            <button type="button" class="btn btn-text" @onclick="Close">Отмена</button>
+            <button type="submit" class="btn btn-filled" disabled="@(_busy || string.IsNullOrEmpty(_password))">@ActionTitle</button>
+        </div>
+    </form>
+</dialog>
+
+@code {
+    private enum Operation { Enable, Export, Clear }
+    private Operation _operation;
+    private ElementReference _dialog;
+    private DotNetObjectReference<OwnerDiagnosticsPanel> _reference;
+    private CancellationTokenSource _cancellation;
+    private string _password = "", _error, _status;
+    private SavedFile _savedFile;
+    private bool _busy, _disposed;
+    private string DialogTitle => _operation switch
+    {
+        Operation.Enable => "Полный журнал",
+        Operation.Export => "Приватный архив журналов",
+        _ => "Удаление приватных журналов"
+    };
+    private string DialogDescription => _operation switch
+    {
+        Operation.Enable => $"Новые операции будут записываться без маскировки паролей, cookies и токенов. После их завершения незашифрованные приватные TXT и ZIP автоматически сохранятся в «{LogStorage.DestinationLabel}». Исходная запись останется внутри приложения. После перезапуска режим выключится.",
+        Operation.Export => $"Все накопленные полные журналы будут сохранены в «{LogStorage.DestinationLabel}». ZIP не зашифрован: пароль защищает экспорт в приложении, но не сам файл. Архив может дать доступ к вашим аккаунтам. Не публикуйте его.",
+        _ => "Будут удалены все полные журналы внутри приложения. Это нельзя отменить. Уже экспортированные ZIP и обычные журналы останутся."
+    };
+    private string ActionTitle => _operation switch { Operation.Enable => "Включить", Operation.Export => "Сохранить ZIP", _ => "Удалить" };
+    private string BusyDescription => _operation switch { Operation.Enable => "Проверяю пароль…", Operation.Export => "Собираю и сохраняю ZIP…", _ => "Удаляю приватные журналы…" };
+
+    protected override void OnInitialized() => OwnerDiagnostics.Changed += OnChanged;
+    private void OnChanged() { if (!_disposed) _ = InvokeAsync(StateHasChanged); }
+
+    private async Task Open(Operation operation)
+    {
+        if (_busy || _disposed) return;
+        _operation = operation; _password = ""; _error = null; _status = null;
+        _reference ??= DotNetObjectReference.Create(this);
+        try { await Js.InvokeVoidAsync("e2e.accountExportDialog.open", _dialog, _reference); }
+        catch { _status = "Не удалось открыть окно. Закройте и снова откройте настройки."; }
+    }
+
+    private async Task Close()
+    {
+        _cancellation?.Cancel();
+        _password = ""; _error = null;
+        try { await Js.InvokeVoidAsync("e2e.accountExportDialog.close", _dialog); } catch { }
+    }
+
+    [JSInvokable]
+    public Task CancelExportDialog() => Close();
+
+    [JSInvokable]
+    public Task OnExportDialogClosed()
+    {
+        _password = ""; _error = null;
+        return _disposed ? Task.CompletedTask : InvokeAsync(StateHasChanged);
+    }
+
+    private async Task Disable()
+    {
+        if (_busy) return;
+        _busy = true;
+        _status = "Выключаю запись и сохраняю последний журнал…";
+        try
+        {
+            await OwnerDiagnostics.DisableAsync();
+            _savedFile = OwnerDiagnostics.LastAutoSavedArchive;
+            _status = string.IsNullOrEmpty(OwnerDiagnostics.LastAutoSaveError)
+                ? "Полный журнал выключен. Последний снимок сохранён в папку журналов."
+                : "Полный журнал выключен. Запись остаётся внутри приложения; её можно сохранить повторно.";
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task Execute()
+    {
+        if (_busy || _disposed || string.IsNullOrEmpty(_password)) return;
+        var password = _password;
+        _password = ""; _error = null; _busy = true;
+        _cancellation = new CancellationTokenSource();
+        try
+        {
+            switch (_operation)
+            {
+                case Operation.Enable:
+                    await OwnerDiagnostics.EnableAsync(password, _cancellation.Token);
+                    _status = $"Полный журнал включён. Приватные TXT и ZIP будут автоматически сохраняться в «{LogStorage.DestinationLabel}».";
+                    break;
+                case Operation.Export:
+                    _savedFile = await OwnerDiagnostics.ExportAsync(password, _cancellation.Token);
+                    _status = $"Приватный архив сохранён: {_savedFile.Name}. Папка: {LogStorage.DestinationLabel}.";
+                    break;
+                case Operation.Clear:
+                    await OwnerDiagnostics.ClearAsync(password, _cancellation.Token);
+                    _status = "Приватные журналы внутри приложения удалены. Экспортированные файлы остались в выбранной папке.";
+                    break;
+            }
+            if (!_disposed) await Js.InvokeVoidAsync("e2e.accountExportDialog.close", _dialog);
+        }
+        catch (OperationCanceledException) { if (!_disposed) _error = "Операция отменена."; }
+        catch (OwnerDiagnosticsException error) { if (!_disposed) _error = error.Message; }
+        catch { if (!_disposed) _error = "Не удалось завершить операцию с полным журналом."; }
+        finally
+        {
+            password = null; _password = ""; _busy = false;
+            _cancellation.Dispose(); _cancellation = null;
+        }
+    }
+
+    private void Share()
+    {
+        if (_savedFile == null || _busy || _disposed) return;
+        try { LogStorage.Share([_savedFile]); }
+        catch { _status = "Не удалось открыть меню отправки. Приватный ZIP остаётся в папке журналов."; }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true; _password = "";
+        OwnerDiagnostics.Changed -= OnChanged;
+        _cancellation?.Cancel();
+        try { await Js.InvokeVoidAsync("e2e.accountExportDialog.dispose", _dialog); } catch { }
+        _reference?.Dispose();
+    }
+}

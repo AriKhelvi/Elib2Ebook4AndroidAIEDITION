@@ -101,6 +101,7 @@ public sealed class MangaDownloadLimitTests
     [InlineData("https://hentailib.me/ru/manga/example")]
     [InlineData("https://slashlib.me/ru/manga/example")]
     [InlineData("https://v2.slashlib.me/ru/manga/example")]
+    [InlineData("https://www.topotoon.ru/comics/example-123/")]
     [InlineData("https://mangamammy.ru/manga/example")]
     [InlineData("https://manga.ovh/content/example")]
     [InlineData("https://remanga.org/manga/example")]

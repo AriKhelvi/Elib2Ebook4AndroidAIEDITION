@@ -28,7 +28,9 @@ public static class DownloadDiagnostics
     {
         "application/json", "application/problem+json", "text/json", "text/html", "application/xhtml+xml",
         "text/plain", "application/xml", "text/xml", "application/octet-stream", "application/zip",
-        "application/epub+zip", "image/jpeg", "image/png", "image/webp", "image/gif", "image/svg+xml"
+        "application/epub+zip", "image/jpeg", "image/png", "image/webp", "image/gif", "image/svg+xml",
+        "audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/opus", "audio/flac", "audio/wav",
+        "audio/x-m4a", "audio/x-wav", "application/vnd.apple.mpegurl", "application/x-mpegurl"
     };
 
     internal static void Register(HttpClient client, ILogger logger)

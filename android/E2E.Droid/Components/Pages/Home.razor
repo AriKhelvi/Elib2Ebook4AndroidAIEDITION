@@ -2,12 +2,14 @@
    [AI-EDITION] Сгенерировано ИИ (Claude, Anthropic) под присмотром человека. Стабильность не гарантируется — см. android/README.md. *@
 @page "/"
 @implements IDisposable
+@using Elib2Ebook.Domain.Book
+@using Elib2Ebook.DomainServices.Getters
 @inject DownloadManager Downloads
 @inject AppSettings Settings
 @inject FormState Form
-@inject CredentialStore Credentials
-@inject LitnetAuthService LitnetAuth
 @inject IBookStorage Storage
+@inject ILogStorage LogStorage
+@inject DiagnosticsRunner Diagnostics
 @inject ToastService Toasts
 @inject IJSRuntime Js
 
@@ -76,7 +78,7 @@
                 }
                 @if (!Downloads.MangaLimitExceeded)
                 {
-                    <p class="card-subtitle">Подробности — в журнале ниже. Если сайт требует входа, заполните «Вход на сайт»; при таймаутах увеличьте таймаут в настройках.</p>
+                    <p class="card-subtitle">Подробности — в журнале ниже. Для разбора ошибки включите «Подробный журнал» в настройках и сохраните журнал после повторной попытки.</p>
                 }
             </div>
         </section>
@@ -125,7 +127,13 @@
                 }
             }
         </div>
-        @if (_unsupportedHost != null)
+        @if (_containsSeriesLinks)
+        {
+            <p class="supporting-text">@(Formatting.ParseUrls(Form.Urls).Count == 1
+                ? "Это ссылка на серию. Откройте список ниже и выберите книги перед скачиванием."
+                : "В списке есть ссылка на серию. Оставьте её одну, откройте список книг и выберите нужные.")</p>
+        }
+        else if (_unsupportedHost != null)
         {
             <p class="supporting-text warning">Сайт @_unsupportedHost не поддерживается — список сайтов во вкладке «Сайты».</p>
         }
@@ -165,6 +173,10 @@
                 {
                     <span class="assist-chip">Глав: @Downloads.ChaptersLoaded</span>
                 }
+                @if (Downloads.AudioTracksLoaded > 0)
+                {
+                    <span class="assist-chip">Аудиотреков: @Downloads.AudioTracksLoaded</span>
+                }
                 @if (Downloads.Total > 1)
                 {
                     <span class="assist-chip with-icon"><Icon Name="queue" Size="18" />Книга @Downloads.Current из @Downloads.Total</span>
@@ -176,6 +188,15 @@
     }
     else
     {
+        <BookEditionsPicker @ref="_editionsPicker" Url="@EditionLookupUrl" Disabled="@(_starting || _findingSeries)"
+                            Selected="UseEditions" BusyChanged="OnEditionsBusyChanged" />
+        <BookSeriesPicker @ref="_seriesPicker" Url="@SeriesLookupUrl" Disabled="@(_starting || _findingEditions)"
+                          Selected="UseSeries" BusyChanged="OnSeriesBusyChanged" />
+        @if (Form.SeriesSelectionActive)
+        {
+            <p class="supporting-text">Выбраны книги серии «@Form.SelectedSeriesTitle». Порядок ссылок сохранён; каждая книга скачивается отдельно.</p>
+        }
+
         <!-- Формат -->
         <section class="section" aria-label="Формат">
             <h2 class="section-label">Формат</h2>
@@ -184,63 +205,42 @@
                 @foreach (var id in FormatSupport.All)
                 {
                     var on = _format == id;
-                    var problem = _hostKnown ? FormatSupport.Problem(id, _comic) : null;
+                    var problem = _hostKnown ? FormatSupport.Problem(id, _comic, _audio) : null;
                     <button type="button" class="segment @(on ? "selected" : "")" role="radio" aria-checked="@(on ? "true" : "false")"
                             disabled="@(problem != null)" title="@(problem ?? FormatDescription(id))" @onclick="() => PickFormat(id)">
                         @if (on)
                         {
                             <Icon Name="check" Size="18" />
                         }
-                        @id.ToUpperInvariant()
+                        @FormatSupport.Label(id)
                     </button>
                 }
             </div>
             <p class="supporting-text flush">@FormatHint</p>
+            @if (HasTextAndAudio)
+            {
+                <p class="supporting-text flush">Этот формат применяется к текстовой книге. Аудиоверсия сохранится отдельно в ZIP с треками.</p>
+            }
         </section>
 
-        <!-- Вход и диапазон глав -->
+        <p class="supporting-text">Сохранённый аккаунт сайта используется автоматически. <a href="/sites">Входы и аккаунты — в «Сайтах»</a>.</p>
+
+        @if (Formatting.ParseUrls(Form.Urls).Any(DownloadRequest.IsBoostyPost))
+        {
+            <section class="card card-padded" aria-labelledby="boosty-links-title">
+                <h2 id="boosty-links-title" class="card-title">Boosty</h2>
+                <label class="checkbox-row">
+                    <input type="checkbox" class="checkbox" @bind="Settings.BoostyFollowPostLinks" aria-describedby="boosty-links-hint" />
+                    <span>Собрать связанные посты</span>
+                </label>
+                <p id="boosty-links-hint" class="card-subtitle">Добавить в книгу этот пост и связанные посты того же автора по ссылкам в тексте. Главы с номерами сортируются по порядку чтения, повторы пропускаются. Для закрытых глав нужен аккаунт с доступом. Диапазон применяется после сортировки.</p>
+            </section>
+        }
+
+        <!-- Диапазон глав -->
+        @if (!_audio)
+        {
         <section class="card" aria-label="Параметры">
-            <button type="button" class="list-item two-line" aria-expanded="@(Form.ShowAuth ? "true" : "false")" @onclick="() => Form.ShowAuth = !Form.ShowAuth">
-                <span class="list-item-leading"><Icon Name="lock" /></span>
-                <span class="list-item-text">
-                    <span class="list-item-headline">Вход на сайт</span>
-                    <span class="list-item-supporting">@AuthHint</span>
-                </span>
-                <Icon Name="chevron" Class="@($"chevron {(Form.ShowAuth ? "open" : "")}")" />
-            </button>
-            @if (Form.ShowAuth)
-            {
-                <div class="expand-body">
-                    @if (CurrentHost == "litnet.com")
-                    {
-                        <LitnetLoginPanel />
-                    }
-                    else
-                    {
-                    <div class="text-field">
-                        <label class="text-field-label" for="login">Логин</label>
-                        <input id="login" type="text" class="text-field-input" placeholder="Логин или почта" autocomplete="username" autocapitalize="off" spellcheck="false"
-                               @bind="Form.Login" @bind:event="oninput" @bind:after="() => Form.CredentialsAutoFilled = false" />
-                    </div>
-                    <div class="text-field has-trailing">
-                        <label class="text-field-label" for="password">Пароль</label>
-                        <input id="password" type="@(_showPassword ? "text" : "password")" class="text-field-input" autocomplete="current-password"
-                               @bind="Form.Password" @bind:event="oninput" @bind:after="() => Form.CredentialsAutoFilled = false" />
-                        <button type="button" class="icon-button text-field-trailing" aria-label="@(_showPassword ? "Скрыть пароль" : "Показать пароль")"
-                                @onclick="() => _showPassword = !_showPassword">
-                            <Icon Name="@(_showPassword ? "eye-off" : "eye")" />
-                        </button>
-                    </div>
-                    <label class="checkbox-row">
-                        <input type="checkbox" class="checkbox" @bind="Form.RememberCredentials" />
-                        <span>Запомнить для @(CurrentHost ?? "этого сайта")</span>
-                    </label>
-                    }
-                </div>
-            }
-
-            <hr class="divider" />
-
             <button type="button" class="list-item two-line" aria-expanded="@(Form.ShowRange ? "true" : "false")" @onclick="() => Form.ShowRange = !Form.ShowRange">
                 <span class="list-item-leading"><Icon Name="range" /></span>
                 <span class="list-item-text">
@@ -299,10 +299,11 @@
                 </div>
             }
         </section>
+        }
 
         <!-- Скачать -->
         <div class="stack">
-            <button type="button" class="btn btn-filled btn-block" disabled="@_starting" @onclick="Start">
+            <button type="button" class="btn btn-filled btn-block" disabled="@(_starting || _findingEditions || _findingSeries || _containsSeriesLinks)" @onclick="Start">
                 <Icon Name="download" Size="18" />Скачать
             </button>
             <p class="hint-row"><Icon Name="folder" Size="16" />Сохраняется в «@Storage.DestinationLabel»</p>
@@ -323,6 +324,7 @@
             {
                 <pre id="log-view" class="log-view">@string.Join('\n', log.TakeLast(500))</pre>
                 <div class="card-actions compact">
+                    <button type="button" class="btn btn-tonal" disabled="@_sharingLog" @onclick="ShareLog"><Icon Name="share" Size="18" />Поделиться журналом</button>
                     <button type="button" class="btn btn-text" @onclick="CopyLog"><Icon Name="copy" Size="18" />Скопировать журнал</button>
                 </div>
             }
@@ -348,15 +350,17 @@
 
     /// <summary>Ссылка на сайт с мангой или комиксами.</summary>
     private bool _comic;
+    private bool _audio;
 
     /// <summary>Сайт из ссылки, для которого в этой сборке нет загрузчика; null — всё в порядке.</summary>
     private string _unsupportedHost;
+    private bool _containsSeriesLinks;
 
-    private bool _showPassword;
     private bool _showLog;
 
     private static string FormatDescription(string format) => format switch
     {
+        FormatSupport.AudioZip => "Аудиокнига — ZIP с пронумерованными треками, обложкой и описанием. Распакуйте архив для прослушивания.",
         "epub" => "EPUB — универсальный формат, его открывает большинство читалок.",
         "fb2" => "FB2 — популярен у читалок в России (PocketBook, FBReader и др.).",
         "cbz" => "CBZ — архив картинок: для манги и комиксов.",
@@ -368,10 +372,14 @@
     {
         get
         {
+            if (_audio) return "Аудиокнига сохраняется целиком в ZIP. Настройка дополнительных файлов не требуется.";
             if (_comic)
             {
                 return "Манга и комиксы сохраняются только в CBZ. Формат выбран автоматически.";
             }
+
+            if (Form.SeriesSelectionActive)
+                return FormatDescription(_format) + " Применяется ко всем текстовым книгам выбранной серии.";
 
             if (_manual)
             {
@@ -389,25 +397,79 @@
 
     private int UrlRows => Math.Clamp((Form.Urls ?? string.Empty).Count(c => c == '\n') + 1, 1, 6);
 
-    private string CurrentHost => CredentialStore.NormalizeHost(Formatting.ParseUrls(Form.Urls).FirstOrDefault());
-
-    private bool HasSavedLogin => CurrentHost != null && CurrentHost == Form.CredentialsHost && !string.IsNullOrEmpty(Form.Login);
-
-    /// <summary>Подпись под «Вход на сайт»: что сейчас будет использовано.</summary>
-    private string AuthHint
+    private BookEditionsPicker _editionsPicker;
+    private BookSeriesPicker _seriesPicker;
+    private bool _findingEditions;
+    private bool _findingSeries;
+    private string SeriesLookupUrl
     {
         get
         {
-            if (CurrentHost == "litnet.com")
-                return LitnetAuth.HasSession ? "Litnet: вход выполнен" : "Litnet: вход для купленных книг";
-            if (HasSavedLogin && Form.CredentialsAutoFilled)
-            {
-                return $"Сохранён для {CurrentHost}: {Form.Login}";
-            }
-
-            return string.IsNullOrWhiteSpace(Form.Login) ? "Необязательно" : $"Логин: {Form.Login}";
+            var urls = Formatting.ParseUrls(Form.Urls);
+            return urls.Count == 1 && BookSeriesService.CanLookup(urls[0]) ? urls[0] : null;
         }
     }
+    private string EditionLookupUrl
+    {
+        get
+        {
+            var urls = Formatting.ParseUrls(Form.Urls);
+            return urls.Count == 1 && BookEditionService.CanLookup(urls[0]) ? urls[0] : null;
+        }
+    }
+
+    private bool HasTextAndAudio
+    {
+        get
+        {
+            var urls = Formatting.ParseUrls(Form.Urls);
+            return urls.Any(FormatSupport.IsAudio) && urls.Any(url => !FormatSupport.IsAudio(url));
+        }
+    }
+
+    private void OnEditionsBusyChanged(bool busy) => _findingEditions = busy;
+    private void OnSeriesBusyChanged(bool busy) => _findingSeries = busy;
+
+    private async Task UseSeries(BookSeriesSelection selection)
+    {
+        if (_starting || Downloads.IsRunning || selection.Books.Count == 0) return;
+        var textFormat = _manual && FormatSupport.TextFormats.Contains(_format) ? _format : null;
+        var selectedUrls = string.Join('\n', selection.Books.Where(book => string.IsNullOrWhiteSpace(book.UnsupportedReason))
+            .Select(book => book.Url.AbsoluteUri).Distinct(StringComparer.Ordinal));
+        if (string.IsNullOrWhiteSpace(selectedUrls)) return;
+        Form.Urls = selectedUrls;
+        await OnUrlsChanged();
+        if (Form.Urls != selectedUrls) return;
+        Form.ApplySeriesSelection(selection);
+        await CheckSite();
+        if (Form.Urls == selectedUrls && textFormat != null && !_audio && !_comic)
+        {
+            _format = textFormat;
+            _manual = true;
+        }
+    }
+
+    private async Task UseEditions(IReadOnlyList<BookEdition> editions)
+    {
+        if (_starting || Downloads.IsRunning || editions.Count == 0) return;
+        var textFormat = _manual && FormatSupport.TextFormats.Contains(_format) ? _format : null;
+        var urls = editions.OrderBy(edition => edition.Kind == BookContentKind.Audio ? 1 : 0)
+            .Select(edition => edition.Url.AbsoluteUri).Distinct(StringComparer.Ordinal).ToArray();
+        var selectedUrls = string.Join('\n', urls);
+        Form.Urls = selectedUrls;
+        await OnUrlsChanged();
+        if (Form.Urls != selectedUrls) return;
+        Form.SeparateEditions = true;
+        // Канонизация ссылки и добавление аудиоверсии не отменяют ручной выбор EPUB/FB2/TXT.
+        if (textFormat != null && !_audio && !_comic)
+        {
+            _format = textFormat;
+            _manual = true;
+        }
+    }
+
+    private string CurrentHost => Uri.TryCreate(Formatting.ParseUrls(Form.Urls).FirstOrDefault(), UriKind.Absolute, out var uri)
+        ? GetterResolver.CredentialHost(uri) : null;
 
     /// <summary>Подпись под «Диапазон глав»: «Все главы» или заданные границы.</summary>
     private string RangeHint
@@ -431,9 +493,6 @@
     protected override async Task OnInitializedAsync()
     {
         Downloads.Changed += OnChanged;
-        LitnetAuth.Changed += OnChanged;
-        try { await LitnetAuth.InitializeAsync(); }
-        catch (LitnetAuthStorageException error) { Toasts.Show(error.Message, ToastKind.Error, 8); }
         // Ссылка могла остаться в поле с прошлого раза (переход между вкладками) — сразу проверяем сайт и формат
         await CheckSite();
         SharedLinkInbox.Arrived += OnSharedLink;
@@ -472,8 +531,8 @@
         Downloads.Dismiss();
         await OnUrlsChanged();
 
-        // «Пропустить диалог скачивания»: формат уже выбран по сайту (CheckSite), логин подставлен — сразу качаем
-        if (Settings.AutoStartOnShare)
+        // «Пропустить диалог скачивания»: формат уже выбран по сайту (CheckSite), сохранённый аккаунт выберет DownloadManager
+        if (Settings.AutoStartOnShare && !_containsSeriesLinks)
         {
             await Start();
         }
@@ -481,37 +540,13 @@
 
     private async Task OnUrlsChanged()
     {
+        Form.SeparateEditions = false;
+        Form.ResetSeriesSelection();
+        if (_editionsPicker != null) await _editionsPicker.ResetAsync();
+        if (_seriesPicker != null) await _seriesPicker.ResetAsync();
+        _findingEditions = false;
+        _findingSeries = false;
         await CheckSite();
-
-        // Подставляем сохранённый логин, когда в поле появилась ссылка на другой сайт
-        var host = CurrentHost;
-        if (host == "litnet.com")
-        {
-            Form.Login = Form.Password = string.Empty;
-            Form.CredentialsAutoFilled = false;
-            Form.CredentialsHost = host;
-            return;
-        }
-        if (host == null || host == Form.CredentialsHost)
-        {
-            return;
-        }
-
-        var credential = await Credentials.GetAsync(host);
-        Form.CredentialsHost = host;
-        if (credential != null)
-        {
-            Form.Login = credential.Login;
-            Form.Password = credential.Password;
-            Form.CredentialsAutoFilled = true;
-        }
-        else if (Form.CredentialsAutoFilled)
-        {
-            // не тащим подставленный логин другого сайта; введённое вручную не трогаем
-            Form.Login = string.Empty;
-            Form.Password = string.Empty;
-            Form.CredentialsAutoFilled = false;
-        }
     }
 
     private async Task Paste()
@@ -531,7 +566,7 @@
     private async Task ClearUrls()
     {
         Form.Urls = string.Empty;
-        await CheckSite();
+        await OnUrlsChanged();
     }
 
     /// <summary>
@@ -541,9 +576,11 @@
     /// </summary>
     private async Task CheckSite()
     {
-        var url = Formatting.ParseUrls(Form.Urls).FirstOrDefault();
+        var urls = Formatting.ParseUrls(Form.Urls);
+        var url = Form.FormatContextUrl();
         _hostKnown = url != null;
         _comic = FormatSupport.IsComic(url);
+        _audio = FormatSupport.IsAudio(url);
 
         if (url != _formatUrl)
         {
@@ -553,10 +590,11 @@
         }
 
         _unsupportedHost = null;
+        _containsSeriesLinks = urls.Any(BookSeriesService.IsSeriesUrl);
         if (url != null && Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
             // Первый раз загрузчики создаются ~доли секунды — не в UI-потоке
-            var supported = await Task.Run(() => GetterResolver.IsSupported(uri));
+            var supported = await Task.Run(() => GetterResolver.IsSupported(uri) || GetterResolver.IsSeriesUrl(uri));
             _unsupportedHost = supported ? null : uri.Host;
         }
     }
@@ -564,7 +602,7 @@
     /// <summary>Ручной выбор — только для текущей ссылки; формат по умолчанию задаётся в настройках.</summary>
     private void PickFormat(string format)
     {
-        _format = FormatSupport.Fit(format, _comic);
+        _format = FormatSupport.Fit(format, _comic, _audio);
         _manual = true;
     }
 
@@ -575,14 +613,14 @@
     }
 
     /// <summary>
-    /// Идёт Start(): проверки, сохранение логина, запрос разрешений. Второе нажатие «Скачать» (или авто-старт
+    /// Идёт Start(): проверки, запрос разрешений. Второе нажатие «Скачать» (или авто-старт
     /// по ссылке из «Поделиться» в это время) игнорируется. Обработчики Blazor идут в UI-потоке — хватает bool.
     /// </summary>
     private bool _starting;
 
     private async Task Start()
     {
-        if (_starting || Downloads.IsRunning)
+        if (_starting || _findingEditions || _findingSeries || Downloads.IsRunning)
         {
             return;
         }
@@ -609,6 +647,12 @@
             return;
         }
 
+        if (urls.Any(BookSeriesService.IsSeriesUrl))
+        {
+            Toasts.Show("Сначала откройте серию и выберите книги. Страница серии не скачивается как отдельная книга.", ToastKind.Error, 8);
+            return;
+        }
+
         // Сайты без загрузчика ядро всё равно не скачает — говорим сразу
         var unsupported = await Task.Run(() => urls.Where(u => !GetterResolver.IsSupported(new Uri(u))).Select(u => new Uri(u).Host).Distinct().ToList());
         if (unsupported.Count > 0)
@@ -618,7 +662,7 @@
         }
 
         int? start = null, end = null;
-        if (!Form.RangeByName)
+        if (!Form.RangeByName && !urls.All(FormatSupport.IsAudio))
         {
             if (!string.IsNullOrWhiteSpace(Form.StartNum))
             {
@@ -643,16 +687,6 @@
             }
         }
 
-        var hasLogin = CurrentHost != "litnet.com" && !string.IsNullOrWhiteSpace(Form.Login) && !string.IsNullOrWhiteSpace(Form.Password);
-        if (hasLogin && Form.RememberCredentials && CurrentHost != null)
-        {
-            if (await Credentials.SaveAsync(CurrentHost, new SiteCredential(Form.Login.Trim(), Form.Password)))
-            {
-                Form.CredentialsHost = CurrentHost;
-            }
-            // Ошибка сохранения не мешает скачать книгу с уже введёнными логином и паролем.
-        }
-
         Form.Urls = string.Join('\n', urls);
         _showLog = false;
 
@@ -660,14 +694,14 @@
         {
             Urls = urls,
             Formats = [_format],
-            // Ручной выбор относится только к текущей ссылке; остальные получают свой формат по сайту.
-            FormatByUrl = urls.ToDictionary(u => u, u => _manual && u == _formatUrl
-                ? FormatSupport.Fit(_format, FormatSupport.IsComic(u))
+            // У выбранной серии все текстовые книги получают один формат; у обычного списка ручной выбор относится к текущей ссылке.
+            FormatByUrl = Form.SeriesSelectionActive ? Form.SeriesFormats(_format) : urls.ToDictionary(u => u, u => _manual && u == _formatUrl
+                ? FormatSupport.Fit(_format, FormatSupport.IsComic(u), FormatSupport.IsAudio(u))
                 : FormatSupport.ForUrl(u, Settings.TextFormat)),
-            Login = hasLogin ? Form.Login : null,
-            Password = hasLogin ? Form.Password : null,
             // Для CBZ «без картинок» не применяется (см. DownloadManager.BuildOptions) — архив вышел бы пустым
             NoImage = !Settings.Images,
+            SeparateEditions = Form.SeparateEditions,
+            BoostyFollowPostLinks = Settings.BoostyFollowPostLinks,
             Start = start,
             End = end,
             StartName = Form.RangeByName ? Form.StartName : null,
@@ -691,12 +725,38 @@
         Toasts.Show("Журнал скопирован", ToastKind.Success, 3);
     }
 
+    private bool _sharingLog;
+
+    private async Task ShareLog()
+    {
+        if (_sharingLog) return;
+        _sharingLog = true;
+        try
+        {
+            var file = await Diagnostics.SaveDownloadLogAsync();
+            if (file == null)
+            {
+                Toasts.Show("Журнал не сохранился", ToastKind.Error);
+                return;
+            }
+
+            LogStorage.Share([file]);
+        }
+        catch (Exception ex)
+        {
+            Toasts.Show($"Не удалось поделиться журналом: {ex.Message}", ToastKind.Error, 8);
+        }
+        finally
+        {
+            _sharingLog = false;
+        }
+    }
+
     private void OnChanged() => InvokeAsync(StateHasChanged);
 
     public void Dispose()
     {
         Downloads.Changed -= OnChanged;
-        LitnetAuth.Changed -= OnChanged;
         SharedLinkInbox.Arrived -= OnSharedLink;
     }
 }

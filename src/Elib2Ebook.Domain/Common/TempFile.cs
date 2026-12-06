@@ -31,9 +31,9 @@ public class TempFile : IDisposable
         return await Create(url, directory, Path.GetFileNameWithoutExtension(fullName), Path.GetExtension(fullName), content);
     }
 
-    public static async Task<TempFile> Create(Uri url, string directory, string fullName, Stream stream)
+    public static async Task<TempFile> Create(Uri url, string directory, string fullName, Stream stream, CancellationToken cancellationToken = default)
     {
-        return await Create(url, directory, Path.GetFileNameWithoutExtension(fullName), Path.GetExtension(fullName), stream);
+        return await Create(url, directory, Path.GetFileNameWithoutExtension(fullName), Path.GetExtension(fullName), stream, cancellationToken);
     }
 
     public static async Task<TempFile> Create(Uri url, string directory, string name, string extension, byte[] content)
@@ -43,7 +43,7 @@ public class TempFile : IDisposable
         return image;
     }
 
-    public static async Task<TempFile> Create(Uri url, string directory, string name, string extension, Stream stream)
+    public static async Task<TempFile> Create(Uri url, string directory, string name, string extension, Stream stream, CancellationToken cancellationToken = default)
     {
         if (stream.CanSeek && stream.Length == 0)
         {
@@ -57,7 +57,7 @@ public class TempFile : IDisposable
             long length;
             await using (var file = File.Create(tempFile.FilePath))
             {
-                await stream.CopyToAsync(file);
+                await stream.CopyToAsync(file, cancellationToken);
                 length = file.Length;
             }
             if (length == 0) return null;

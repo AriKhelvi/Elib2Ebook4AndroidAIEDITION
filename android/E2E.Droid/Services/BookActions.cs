@@ -9,7 +9,6 @@ namespace E2E.Droid.Services;
 /// <summary>Общие действия вкладки «Книги» и экрана книги.</summary>
 public sealed class BookActions(
     DownloadManager downloads,
-    CredentialStore credentials,
     FormState form,
     AppSettings settings,
     IBookStorage storage,
@@ -27,23 +26,14 @@ public sealed class BookActions(
             return false;
         }
 
-        var credential = await credentials.GetAsync(CredentialStore.NormalizeHost(record.Url));
-        var formats = record.Formats.Where(FormatSupport.All.Contains).ToList();
-
-        var started = await downloads.StartAsync(new DownloadRequest
-        {
-            Urls = [record.Url],
-            Formats = formats.Count > 0 ? formats : [FormatSupport.ForUrl(record.Url, settings.TextFormat)],
-            NoImage = record.NoImage,
-            Login = credential?.Login,
-            Password = credential?.Password
-        });
+        var started = await downloads.StartAsync(DownloadRequest.FromHistory(record, settings.TextFormat));
 
         // Главный экран покажет, что качаем. Только если запустили именно мы: при двойном нажатии
         // второй вызов не должен подменять ссылку в поле
         if (started)
         {
             form.Urls = record.Url;
+            form.SeparateEditions = record.SeparateEditions;
         }
 
         return started;

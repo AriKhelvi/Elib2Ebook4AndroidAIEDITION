@@ -145,7 +145,7 @@ public sealed class RemangaRequiredImagesTests
             return AfAuditSupport.Json(new { main_name = "Комикс", cover = new Dictionary<string, string>(),
                 branches = new[] { new { id = 1, publishers = Array.Empty<object>() } } });
         });
-        var client = new HttpClient(new RequestPolicyHandler(new RequestPacer(options), NullLogger.Instance, handler));
+        var client = new HttpClient(new RequestPolicyHandler(new RequestPacer(options, new SiteRequestPolicy()), NullLogger.Instance, handler));
         return new BookGetterConfig(options, client, new CookieContainer(), TempFolderFactory.Create(null), NullLogger.Instance);
     }
 

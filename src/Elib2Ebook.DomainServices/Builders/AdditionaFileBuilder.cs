@@ -17,7 +17,7 @@ public class AdditionaFileBuilder(Options options, ILogger logger)
 
     public async Task Build(Book book)
     {
-        var additionalPath = BookNameBuilder.Build(options.BookNamePattern, book);
+        var additionalPath = BookNameBuilder.BuildFileStem(options.BookNamePattern, book, options.SelectedChapterRange);
         if (!string.IsNullOrWhiteSpace(options.SavePath))
         {
             additionalPath = Path.Combine(options.SavePath, additionalPath);

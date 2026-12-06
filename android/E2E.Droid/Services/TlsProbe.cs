@@ -10,6 +10,8 @@ using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Elib2Ebook.DomainServices.Http;
+using Elib2Ebook.DomainServices.Misc;
 
 namespace E2E.Droid.Services;
 
@@ -84,8 +86,10 @@ public static class TlsProbe
     /// <param name="proxy">Прокси из настроек (http://, socks5://…) или пусто.</param>
     /// <param name="protocols">Только эти версии TLS (например, Tls12 — проба для сайтов, где виснет TLS 1.3); None — как у ядра.</param>
     public static async Task<TlsProbeResult> ProbeAsync(Uri url, string hostHeader, string proxy, TimeSpan timeout, CancellationToken ct,
-        SslProtocols protocols = SslProtocols.None)
+        SslProtocols protocols = SslProtocols.None, FullDiagnosticTrace fullTrace = null)
     {
+        fullTrace?.Write("tls.probe.start", System.Text.Json.JsonSerializer.Serialize(new
+            { url = url.OriginalString, hostHeader, proxy, timeout_ms = timeout.TotalMilliseconds, protocols = protocols.ToString() }));
         var result = new TlsProbeResult();
         var expected = hostHeader ?? url.IdnHost;
         string dns = null, system = null, chainText = null, verdict = null;
@@ -96,10 +100,12 @@ public static class TlsProbe
             try
             {
                 var addresses = await Dns.GetHostAddressesAsync(url.IdnHost, ct);
+                fullTrace?.Write("tls.probe.dns", $"{url.IdnHost}: {string.Join(", ", addresses.Select(address => address.ToString()))}; elapsed_ms={dnsTime.ElapsedMilliseconds}");
                 dns = $"{string.Join(", ", addresses.Take(3))}{(addresses.Length > 3 ? ", …" : "")} ({dnsTime.ElapsedMilliseconds} мс)";
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
+                fullTrace?.Write("tls.probe.dns.error", ex.ToString());
                 dns = $"ошибка ({ex.GetBaseException().Message})";
             }
         }
@@ -132,6 +138,15 @@ public static class TlsProbe
                 string how = null;
                 verdict = errors == SslPolicyErrors.None ? null : CertificatePolicy.Check(expected, certificate, chain, errors, out how);
                 result.AcceptedHow = how;
+                fullTrace?.Write("tls.probe.certificate", System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    expected,
+                    system,
+                    chainText,
+                    verdict,
+                    how,
+                    certificate_base64 = certificate == null ? null : Convert.ToBase64String(certificate.RawData)
+                }));
                 return verdict == null;
             }
         };
@@ -147,7 +162,9 @@ public static class TlsProbe
             handler.UseProxy = true;
         }
 
-        using var client = new HttpClient(handler) { Timeout = timeout };
+        HttpMessageHandler transport = fullTrace == null ? handler
+            : new FullDiagnosticHandler(fullTrace, handler.CookieContainer) { InnerHandler = handler };
+        using var client = new HttpClient(transport) { Timeout = timeout };
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         if (hostHeader != null)
         {
@@ -169,12 +186,14 @@ public static class TlsProbe
                              (result.HttpBlocked ? "; сервер отказал в доступе или вернул ошибку" : string.Empty) +
                              "; этот HTTP-ответ не подтверждает работу загрузчика";
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException error) when (ct.IsCancellationRequested)
         {
+            fullTrace?.Write("tls.probe.cancel", error.ToString());
             throw;
         }
         catch (Exception ex)
         {
+            fullTrace?.Write("tls.probe.error", ex.ToString());
             result.TlsRejected = result.TlsSeen && verdict != null;
             // Отмены снаружи не было (её пробросили выше) — значит, сработал таймаут HttpClient
             result.TimedOut = ex is TaskCanceledException;
@@ -211,6 +230,7 @@ public static class TlsProbe
                   : $"принят: {result.AcceptedHow}") +
               $"; цепочка: {chainText}"
             : "      TLS: до проверки сертификата не дошло");
+        fullTrace?.Write("tls.probe.result", string.Join(Environment.NewLine, result.Lines));
         return result;
     }
 

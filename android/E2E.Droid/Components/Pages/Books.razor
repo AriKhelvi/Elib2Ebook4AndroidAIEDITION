@@ -72,7 +72,8 @@
                 </div>
             }
         </section>
-        <div class="row centered">
+        <div class="row centered book-list-actions">
+            <button type="button" class="btn btn-text" disabled="@(!_items.Any(item => item.Record.Failed))" @onclick="RemoveFailed">Убрать загрузки с ошибкой</button>
             <button type="button" class="btn btn-text" @onclick="ClearList">Очистить список (файлы останутся)</button>
         </div>
     }
@@ -106,7 +107,7 @@
         var book = record.Files.FirstOrDefault(f => f.IsBook);
         if (book != null)
         {
-            parts.Add(book.Extension.ToUpperInvariant());
+            parts.Add(record.IsAudio ? "Аудио ZIP" : book.Extension.ToUpperInvariant());
             parts.Add(Formatting.Size(book.Size));
         }
 
@@ -133,6 +134,12 @@
     {
         History.Clear();
         Toasts.Show("Список очищен, файлы остались в папке", ToastKind.Info, 3);
+    }
+
+    private void RemoveFailed()
+    {
+        if (History.RemoveFailed() > 0)
+            Toasts.Show("Загрузки с ошибкой убраны из списка, файлы остались в папке", ToastKind.Info, 3);
     }
 
     private void OnChanged() => InvokeAsync(async () =>

@@ -25,6 +25,8 @@ public sealed class FormatSupportTests
     [InlineData("https://v1.manga.ovh/content/v-temnote")]
     [InlineData("https://readmanga.live/example")]
     [InlineData("https://remanga.org/manga/rma-new-student-at-the-academy-is-a-hidden-disciple-of-the-legendary-school/main")]
+    [InlineData("https://www.topotoon.ru/comics/volk-alberto-besplatnye-komiksy-142533/")]
+    [InlineData("https://topotoon.ru/comics/example-123/episode/1/")]
     [InlineData("https://books.yandex.ru/comicbooks/oF30TijM")]
     [InlineData("https://www.books.yandex.ru/COMICBOOKS/oF30TijM?from=library#page")]
     public void ComicUrlsAlwaysSelectOnlyCbz(string url)
@@ -38,8 +40,8 @@ public sealed class FormatSupportTests
     [InlineData("https://ranobelib.me/ru/29609--mikkakan-no-koufuku")]
     [InlineData("https://renovels.org/novel/novel-fffclass-trashero/main")]
     [InlineData("https://novel.ovh/content/example")]
+    [InlineData("https://www.topotoon.ru/novels/example-123/")]
     [InlineData("https://books.yandex.ru/books/Xk1d5Skg")]
-    [InlineData("https://books.yandex.ru/audiobooks/example")]
     [InlineData("https://books.yandex.ru/books/comicbooks")]
     [InlineData("https://books.yandex.ru/comicbookshelf/example")]
     [InlineData("https://other.example/comicbooks/example")]
@@ -53,6 +55,21 @@ public sealed class FormatSupportTests
         Assert.Equal("fb2", FormatSupport.ForUrl(url, "fb2"));
         Assert.Equal(new[] { "fb2", "epub", "txt" }, FormatSupport.ForDownload(url, ["fb2", "epub", "txt"]));
         Assert.Equal(new[] { "epub" }, FormatSupport.ForDownload(url, ["cbz"]));
+    }
+
+    [Theory]
+    [InlineData("https://books.yandex.ru/audiobooks/example")]
+    [InlineData("https://www.litres.ru/audiobook/author/title-123/")]
+    public void AudioUrlsSelectZipIndependentlyOfPreviousTextOrComicFormat(string url)
+    {
+        Assert.True(FormatSupport.IsAudio(url));
+        Assert.False(FormatSupport.IsComic(url));
+        Assert.Equal(FormatSupport.AudioZip, FormatSupport.ForUrl(url, "fb2"));
+        Assert.Equal(new[] { FormatSupport.AudioZip }, FormatSupport.ForDownload(url, ["cbz", "epub"]));
+        Assert.NotNull(FormatSupport.Problem("epub", comic: false, audio: true));
+        Assert.Null(FormatSupport.Problem(FormatSupport.AudioZip, comic: false, audio: true));
+        Assert.Equal("epub", FormatSupport.ForUrl("https://books.yandex.ru/books/text", FormatSupport.AudioZip));
+        Assert.Equal(new[] { "cbz" }, FormatSupport.ForDownload("https://mangalib.me/ru/manga/1", [FormatSupport.AudioZip]));
     }
 
     [Theory]

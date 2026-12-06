@@ -4,21 +4,30 @@ using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Extensions;
+using Elib2Ebook.DomainServices.Getters;
+using Elib2Ebook.DomainServices.Misc;
 using Elib2Ebook.ExternalServices.BooksYandex.Types;
 using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.BooksYandex.Getters;
 
-public class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetterBase(config)
+public partial class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetterBase(config), IBookEditionProvider
 {
     protected override string[] Paths => ["books", "audiobooks", "serials"];
 
     protected override async Task<IEnumerable<Chapter>> FillChapters(Book book, BooksYandexResponse response)
     {
+        var audioBook = response.AudioBook != null && response.Book == null;
+        if (audioBook) book.ContentKind = BookContentKind.Audio;
         if (Config.Options.NoChapters) return [];
+        if (audioBook)
+        {
+            book.AudioTracks = await GetAudio(response);
+            return [];
+        }
         if (Config.Options.HasAdditionalType(AdditionalTypeEnum.Audio))
         {
-            book.AdditionalFiles.Add(AdditionalTypeEnum.Audio, await GetAudio(response));
+            book.AdditionalFiles.Add(AdditionalTypeEnum.Audio, (await GetAudio(response)).Select(track => track.File));
         }
 
         var id = response.Book?.UUID ?? response.AudioBook?.LinkedBooks?.FirstOrDefault();
@@ -32,8 +41,8 @@ public class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetter
             return await GetFromSerial(book, id);
         }
 
-        var requestUri = $"https://api.bookmate.ru/api/v5/books/{id}/content/v4".AsUri();
-        using var epubResponse = await Config.Client.GetAsync(requestUri);
+        var requestUri = ApiUri($"/api/v5/books/{id}/content/v4");
+        using var epubResponse = await ApiGetAsync($"/api/v5/books/{id}/content/v4");
         epubResponse.EnsureDownloadSuccess();
         if (epubResponse.StatusCode == HttpStatusCode.OK)
         {
@@ -69,8 +78,8 @@ public class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetter
             }
             Config.Logger.LogInformation($"Загружаю эпизод {episode.Title.CoverQuotes()}");
 
-            var requestUri = $"https://api.bookmate.ru/api/v5/books/{episode.Uuid}/content/v4".AsUri();
-            using var epubResponse = await Config.Client.GetAsync(requestUri);
+            var requestUri = ApiUri($"/api/v5/books/{episode.Uuid}/content/v4");
+            using var epubResponse = await ApiGetAsync($"/api/v5/books/{episode.Uuid}/content/v4");
             epubResponse.EnsureDownloadSuccess();
 
             var epubFile = await TempFile.Create(
@@ -106,7 +115,7 @@ public class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetter
 
             for (var i = 1;; i++)
             {
-                var response = await Config.Client.GetFromJsonAsync<BooksYandexEpisodes>($"https://api.bookmate.ru/api/v5/books/{id}/episodes".AsUri().AppendQueryParameter("page", i));
+                var response = await ApiJsonAsync<BooksYandexEpisodes>($"/api/v5/books/{id}/episodes?page={i}");
                 if (response?.Episodes == null)
                     throw new InvalidOperationException("Яндекс Книги не вернули список эпизодов. Неполная книга не будет сохранена.");
                 if (response.Episodes.Length == 0)
@@ -140,9 +149,9 @@ public class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetter
         }
     }
 
-    private async Task<List<TempFile>> GetAudio(BooksYandexResponse bookResponse)
+    private async Task<List<AudioTrack>> GetAudio(BooksYandexResponse bookResponse)
     {
-        var result = new List<TempFile>();
+        var result = new List<AudioTrack>();
         var id = bookResponse.AudioBook?.UUID ?? bookResponse.Book?.LinkedAudio?.FirstOrDefault();
         if (string.IsNullOrWhiteSpace(id))
         {
@@ -151,30 +160,57 @@ public class BooksYandexBooksGetter(BookGetterConfig config) : BooksYandexGetter
 
         var playlist = await GetPlayList(id);
 
-        if (playlist.Tracks.Length == 0)
+        if (playlist?.Tracks is not { Length: > 0 })
+            throw new InvalidOperationException("Яндекс Книги не вернули аудиотреки. Проверьте доступ к аудиокниге.");
+        var tracks = playlist.Tracks;
+        if (tracks.Any(track => track?.Number != null || track?.Availability != null || track?.Url != null))
         {
+            if (tracks.Any(track => track?.Number == null || track.Availability != "available"))
+                throw new InvalidOperationException("В Яндекс Книгах доступны не все аудиотреки целиком. Проверьте подписку или покупку; неполный ZIP не будет сохранён.");
+            tracks = tracks.OrderBy(track => track.Number).ToArray();
+            if (tracks.Where((track, index) => track.Number != index + 1).Any())
+                throw new InvalidOperationException("Яндекс Книги вернули неполный список аудиотреков. ZIP не будет сохранён.");
+        }
+
+        try
+        {
+            for (var i = 0; i < tracks.Length; i++)
+            {
+                Config.CancellationToken.ThrowIfCancellationRequested();
+                var track = tracks[i];
+                if (!Uri.TryCreate(track?.Url?.Hls ?? track?.Offline?.Max?.Url ?? track?.Offline?.Min?.Url, UriKind.Absolute, out var uri) ||
+                    uri.Scheme is not ("https" or "http"))
+                    throw new InvalidOperationException($"Яндекс Книги не вернули адрес аудиотрека {i + 1}. Неполный архив не будет сохранён.");
+                long? expectedBytes = null;
+                if (uri.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
+                {
+                    var source = await BooksYandexAudioManifest.ResolveAsync(Config.Client, uri, Config.CancellationToken);
+                    uri = source.Uri;
+                    expectedBytes = source.Bytes;
+                }
+                var extension = Path.GetExtension(uri.AbsolutePath);
+                var title = string.IsNullOrWhiteSpace(track.Title) ? $"Часть {i + 1}" : track.Title;
+                Config.Logger.LogInformation("Загружаю аудиотрек {Number}/{Total}", i + 1, playlist.Tracks.Length);
+                var file = await AudioFiles.DownloadAsync(Config.Client, uri, Config.TempFolder.Path,
+                    $"audio-{Guid.NewGuid():N}{extension}", Config.CancellationToken, Config.Client.Timeout,
+                    expectedBytes, Config.Logger);
+                result.Add(new AudioTrack(i + 1, title, file) { DurationSeconds = AudioFiles.ValidDuration(track.Duration?.Seconds) });
+                Config.Logger.LogInformation("Аудиотрек {Number}/{Total} загружен", i + 1, playlist.Tracks.Length);
+            }
             return result;
         }
-
-        for (var i = 0; i < playlist.Tracks.Length; i++)
+        catch
         {
-            var track = playlist.Tracks[i];
-            var url = track.Offline.Max.Url.Replace(".m3u8", ".m4a");
-
-            Config.Logger.LogInformation($"Загружаю аудиоверсию {i + 1}/{playlist.Tracks.Length} {url}");
-            var response = await Config.Client.GetWithTriesAsync(url.AsUri());
-            result.Add(await TempFile.Create(url.AsUri(), Config.TempFolder.Path, $"{i}_{url.AsUri().GetFileName()}", await response.Content.ReadAsStreamAsync()));
-            Config.Logger.LogInformation($"Аудиоверсия {i + 1}/{playlist.Tracks.Length} {url} загружена");
+            foreach (var track in result) track.File.Dispose();
+            throw;
         }
-
-        return result;
     }
 
     private async Task<BooksYandexPlaylist> GetPlayList(string id)
     {
         try
         {
-            return await Config.Client.GetFromJsonAsync<BooksYandexPlaylist>($"https://api.bookmate.ru/api/v5/audiobooks/{id}/playlists.json".AsUri());
+            return await ApiJsonAsync<BooksYandexPlaylist>($"/api/v5/audiobooks/{id}/playlists.json");
         }
         catch (HttpRequestException ex)
         {

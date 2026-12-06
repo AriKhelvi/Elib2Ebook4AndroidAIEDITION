@@ -210,7 +210,7 @@ public sealed class TransportCredentialTests : IDisposable
     {
         Directory.CreateDirectory(_dir);
         var options = new Options { DelayMode = 1 };
-        var client = new HttpClient(new RequestPolicyHandler(new RequestPacer(options), null, new FakeHandler(send)));
+        var client = new HttpClient(new RequestPolicyHandler(new RequestPacer(options, new SiteRequestPolicy()), null, new FakeHandler(send)));
         foreach (var name in SecretHeaders)
             client.DefaultRequestHeaders.TryAddWithoutValidation(name, name == "Authorization" ? "Bearer synthetic-token" : "synthetic-value");
         client.DefaultRequestHeaders.Host = "books.invalid";

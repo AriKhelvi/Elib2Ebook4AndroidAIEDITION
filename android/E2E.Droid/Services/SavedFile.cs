@@ -34,5 +34,5 @@ public sealed class SavedFile
     public string Extension => Path.GetExtension(Name)?.TrimStart('.').ToLowerInvariant() ?? string.Empty;
 
     /// <summary>Книга в одном из форматов, а не обложка или дополнительный файл.</summary>
-    public bool IsBook => string.IsNullOrEmpty(Folder) && Extension is "epub" or "fb2" or "cbz" or "txt" or "json";
+    public bool IsBook => string.IsNullOrEmpty(Folder) && Extension is "epub" or "fb2" or "cbz" or "txt" or "json" or "zip";
 }

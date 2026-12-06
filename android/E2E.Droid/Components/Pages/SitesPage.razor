@@ -1,91 +1,89 @@
-@* E2E для Android — вкладка «Сайты»: сайты с загрузчиками в этой сборке и отключённые нерабочие (Material 3)
-   [AI-EDITION] Сгенерировано ИИ (Claude, Anthropic) под присмотром человека. Стабильность не гарантируется — см. android/README.md. *@
+@* E2E для Android — входы, зеркала и список поддерживаемых сайтов. *@
 @page "/sites"
 
 <div class="page">
-    <p class="page-intro">
-        Сайты, для которых в этой сборке есть загрузчик: из <a href="https://github.com/OnlyFart/Elib2Ebook#поддерживаемые-сайты" target="_blank" rel="noopener">README Elib2Ebook</a>
-        и те, что ядро умеет, но в README их нет. Откройте сайт, найдите книгу и поделитесь ею в E2E.
-    </p>
-
-    @if (_sites == null)
-    {
-        <div class="empty-state"><span class="spinner large"></span></div>
-    }
-    else
-    {
-        var available = Filter(s => s.Available);
-        var disabled = Filter(s => s.DisabledReason != null);
-
-        <label class="search-bar">
-            <Icon Name="search" />
-            <input type="search" placeholder="Поиск сайта" aria-label="Поиск сайта" @bind="_search" @bind:event="oninput" />
-        </label>
-
-        @if (available.Count > 0)
-        {
-            <section class="card list" aria-label="Поддерживаемые сайты">
-                @foreach (var site in available)
-                {
-                    <a class="list-item" href="@site.Url" target="_blank" rel="noopener" @key="site.Url">
-                        <span class="list-item-leading"><Icon Name="globe" /></span>
-                        <span class="list-item-text"><span class="list-item-headline">@site.Name</span></span>
-                        <span class="list-item-trailing"><Icon Name="external" Size="20" /></span>
-                    </a>
-                }
-            </section>
-        }
-        else
-        {
-            <div class="empty-state"><p>Ничего не найдено</p></div>
-        }
-
-        @if (disabled.Count > 0)
-        {
-            <section class="card" aria-label="Отключённые сайты">
-                <button type="button" class="list-item two-line" aria-expanded="@(_showDisabled ? "true" : "false")" @onclick="() => _showDisabled = !_showDisabled">
-                    <span class="list-item-leading"><Icon Name="error" /></span>
-                    <span class="list-item-text">
-                        <span class="list-item-headline">Отключены как нерабочие: @disabled.Count</span>
-                        <span class="list-item-supporting">Проверено 28.10.2026 — сайты закрылись или недоступны</span>
-                    </span>
-                    <Icon Name="chevron" Class="@($"chevron {(_showDisabled ? "open" : "")}")" />
-                </button>
-                @if (_showDisabled)
-                {
-                    <div class="list">
-                        @foreach (var site in disabled)
+    <AccountsSettings />
+    <MirrorSettings />
+    <section class="section">
+        <div class="card">
+            <button type="button" class="list-item two-line" aria-expanded="@(_showSupported ? "true" : "false")" aria-controls="supported-site-list" @onclick="() => _showSupported = !_showSupported">
+                <span class="list-item-leading"><Icon Name="globe" /></span>
+                <span class="list-item-text">
+                    <span class="list-item-headline wrap">Поддерживаемые сайты@(_sites == null ? "" : $": {_sites.Count(site => site.Available)}")</span>
+                    <span class="list-item-supporting">Найти сайт и открыть его каталог</span>
+                </span>
+                <Icon Name="chevron" Class="@($"chevron {(_showSupported ? "open" : "")}")" />
+            </button>
+            @if (_showSupported)
+            {
+                <div id="supported-site-list" class="expand-body">
+                    <p class="card-note">Сайты с загрузчиком в этой сборке. Откройте сайт, найдите книгу и поделитесь ею в E2E.</p>
+                    @if (_sites == null)
+                    {
+                        <div class="empty-state"><span class="spinner large"></span></div>
+                    }
+                    else
+                    {
+                        var available = Filter(site => site.Available);
+                        var disabled = Filter(site => site.DisabledReason != null);
+                        <label class="search-bar">
+                            <Icon Name="search" />
+                            <input type="search" placeholder="Поиск поддерживаемого сайта" aria-label="Поиск поддерживаемого сайта" @bind="_search" @bind:event="oninput" />
+                        </label>
+                        @if (available.Count > 0)
                         {
-                            <div class="list-item two-line" @key="site.Url">
-                                <span class="list-item-text">
-                                    <span class="list-item-headline">@site.Name</span>
-                                    <span class="list-item-supporting">@site.DisabledReason</span>
-                                </span>
+                            <div class="list">
+                                @foreach (var site in available)
+                                {
+                                    <a class="list-item" href="@site.Url" target="_blank" rel="noopener" @key="site.Url">
+                                        <span class="list-item-leading"><Icon Name="globe" /></span>
+                                        <span class="list-item-text"><span class="list-item-headline">@site.Name</span></span>
+                                        <span class="list-item-trailing"><Icon Name="external" Size="20" /></span>
+                                    </a>
+                                }
                             </div>
                         }
-                    </div>
-                }
-            </section>
-        }
-
-        <p class="hint-row">Работают в этой сборке: @_sites.Count(s => s.Available)</p>
-    }
+                        else
+                        {
+                            <p class="card-note standalone">Поддерживаемые сайты не найдены.</p>
+                        }
+                        @if (disabled.Count > 0)
+                        {
+                            <button type="button" class="list-item two-line" aria-expanded="@(_showDisabled ? "true" : "false")" @onclick="() => _showDisabled = !_showDisabled">
+                                <span class="list-item-leading"><Icon Name="error" /></span>
+                                <span class="list-item-text"><span class="list-item-headline">Отключённые сайты: @disabled.Count</span><span class="list-item-supporting">Причины недоступности в этой сборке</span></span>
+                                <Icon Name="chevron" Class="@($"chevron {(_showDisabled ? "open" : "")}")" />
+                            </button>
+                            @if (_showDisabled)
+                            {
+                                <div class="list">
+                                    @foreach (var site in disabled)
+                                    {
+                                        <div class="list-item two-line" @key="site.Url"><span class="list-item-text"><span class="list-item-headline">@site.Name</span><span class="list-item-supporting">@site.DisabledReason</span></span></div>
+                                    }
+                                </div>
+                            }
+                        }
+                    }
+                </div>
+            }
+        </div>
+    </section>
 </div>
 
 @code {
     private string _search = string.Empty;
     private IReadOnlyList<SiteEntry> _sites;
-    private bool _showDisabled;
+    private bool _showSupported, _showDisabled;
 
     protected override async Task OnInitializedAsync()
     {
-        // Первый раз ждёт загрузки сборок сайтов — не держим UI
+        // Получение списка не задерживает появление сохранённых аккаунтов.
         _sites = await Task.Run(() => SupportedSites.Sites);
     }
 
     private List<SiteEntry> Filter(Func<SiteEntry, bool> predicate)
-        => _sites
-            .Where(predicate)
-            .Where(s => string.IsNullOrWhiteSpace(_search) || s.Url.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        => _sites.Where(predicate).Where(site => string.IsNullOrWhiteSpace(_search)
+            || site.Url.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || site.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
 }

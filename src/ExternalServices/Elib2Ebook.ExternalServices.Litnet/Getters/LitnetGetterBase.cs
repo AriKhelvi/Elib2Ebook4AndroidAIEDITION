@@ -17,7 +17,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.Litnet.Getters;
 
-public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(config)
+public abstract partial class LitnetGetterBase(BookGetterConfig config) : GetterBase(config), IBookSeriesProvider
 {
     private bool IsLitnet => SystemUrl.Host.Equals("litnet.com", StringComparison.OrdinalIgnoreCase);
     private Uri ApiUrl => new(IsLitnet ? "https://sapi.litnet.com/" : $"https://api.{SystemUrl.Host}/");
@@ -43,6 +43,7 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
     private LitnetBookResponse _cachedBook;
     private bool _seriesLoaded;
     private Seria _cachedSeries;
+    private string[] _cachedGenres = [];
     private bool _coverLoaded;
     private TempFile _cachedCover;
 
@@ -90,6 +91,7 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
     /// <exception cref="Exception"></exception>
     public override async Task Authorize()
     {
+        _booknetWebSession = false;
         ClearBookCache();
         _token = null;
         _sessionCacheKey = null;
@@ -179,7 +181,8 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
         return GetApiData<LitnetContentsResponse[]>(url);
     }
 
-    private async Task<Dictionary<long, LitnetChapterResponse>> GetChapterBatch(string token, LitnetContentsResponse[] batch)
+    private async Task<Dictionary<long, LitnetChapterResponse>> GetChapterBatch(string token, LitnetContentsResponse[] batch,
+        IReadOnlyDictionary<long, int> chapterPositions, string bookId)
     {
         var chapters = string.Join("&", batch.Select(t => $"chapter_ids[]={t.Id}"));
         if (IsLitnet)
@@ -191,19 +194,46 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
             // Один бюджет охватывает также обновление сеанса и всё последующее чтение архива.
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(Config.CancellationToken);
             if (Config.Client.Timeout != Timeout.InfiniteTimeSpan) budget.CancelAfter(Config.Client.Timeout);
+            Dictionary<long, string> texts;
             try
             {
                 using var response = await SendApiAsync(archiveUrl, true, HttpCompletionOption.ResponseHeadersRead, budget.Token);
                 response.EnsureDownloadSuccess();
                 await using var stream = await response.Content.ReadAsStreamAsync(budget.Token);
-                var texts = await LitnetChapterArchive.ReadAsync(stream, batch.Select(x => x.Id).ToArray(), SECRET, budget.Token);
-                return texts.ToDictionary(x => x.Key, x => new LitnetChapterResponse { Id = x.Key, Text = x.Value });
+                texts = _browserSession
+                    ? await LitnetChapterArchive.ReadAvailableAsync(stream, batch.Select(x => x.Id).ToArray(), SECRET, budget.Token)
+                    : await LitnetChapterArchive.ReadAsync(stream, batch.Select(x => x.Id).ToArray(), SECRET, budget.Token);
+            }
+            catch (LitnetIncompleteChapterArchiveException error)
+            {
+                ReportMissingChapters(batch, error.MissingChapterIds, chapterPositions);
+                throw;
             }
             catch (OperationCanceledException) when (!Config.CancellationToken.IsCancellationRequested && budget.IsCancellationRequested)
             {
                 throw new TaskCanceledException("Litnet не передал архив глав за отведённое время.",
                     new TimeoutException("Превышено время ожидания архива Litnet."), budget.Token);
             }
+            var missingIds = batch.Where(chapter => !texts.ContainsKey(chapter.Id)).Select(chapter => chapter.Id).ToArray();
+            if (missingIds.Length != 0)
+            {
+                ReportMissingChapters(batch, missingIds, chapterPositions);
+                // Официальный reader 4.0.16 использует тот же сеанс Litnet ID, но другой API.
+                // Запрашиваем только пропуски корректного ZIP. Отказы HTTP и повреждённые
+                // архивы сюда не попадают; права на каждую главу проверяет сервер reader.
+                Config.Logger.LogInformation("Получаю {Count} отсутствующих глав через режим чтения Litnet", missingIds.Length);
+                long decodedTotal = texts.Values.Sum(text => (long)Encoding.UTF8.GetByteCount(text));
+                foreach (var id in missingIds)
+                {
+                    Config.CancellationToken.ThrowIfCancellationRequested();
+                    var text = await GetReaderChapter(id, bookId);
+                    decodedTotal += Encoding.UTF8.GetByteCount(text);
+                    if (decodedTotal > LitnetChapterArchive.MaxDecodedTotalBytes)
+                        throw new InvalidOperationException("Litnet вернул слишком большой объём текста глав. Неполная книга не будет сохранена.");
+                    texts.Add(id, text);
+                }
+            }
+            return texts.ToDictionary(x => x.Key, x => new LitnetChapterResponse { Id = x.Key, Text = x.Value });
         }
         var url = ApiIp.MakeRelativeUri($"/v1/book/get-chapters-texts/?{chapters}&app=android&device_id={DeviceId}&sign={GetSign(token)}&user_token={token}");
         var data = await GetApiData<LitnetChapterResponse[]>(url) ?? [];
@@ -214,6 +244,73 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
         if (missing > 0)
             throw new InvalidOperationException($"Litnet не вернул {missing} из {batch.Length} запрошенных глав. Проверьте доступ к главам и повторите загрузку. Неполная книга не будет сохранена.");
         return received;
+    }
+
+    private void ReportMissingChapters(LitnetContentsResponse[] batch, IReadOnlyCollection<long> missingIds,
+        IReadOnlyDictionary<long, int> chapterPositions)
+    {
+        var ids = missingIds.ToHashSet();
+        var missing = batch.Where(chapter => ids.Contains(chapter.Id)).ToArray();
+        Config.Logger.LogInformation("Litnet: неполный архив глав; запрошено {Requested}, получено {Received}, отсутствует {Missing}. Доступ отсутствующих глав: access=true — {Granted}, access=false — {Denied}, access=null (поле отсутствует или не задано) — {Unknown}.",
+            batch.Length, batch.Length - missing.Length, missing.Length,
+            missing.Count(chapter => chapter.Access == true), missing.Count(chapter => chapter.Access == false),
+            missing.Count(chapter => chapter.Access == null));
+        if (Config.Logger.IsEnabled(LogLevel.Debug))
+        {
+            const int maxDetails = 50;
+            var details = missing.Take(maxDetails).Select(chapter =>
+                $"позиция {chapterPositions[chapter.Id]}, ID {chapter.Id}, access={AccessLabel(chapter.Access)}");
+            Config.Logger.LogDebug("Litnet: отсутствующие главы (показано {Shown} из {Total}): {Chapters}",
+                Math.Min(missing.Length, maxDetails), missing.Length, string.Join("; ", details));
+        }
+    }
+
+    private async Task<string> GetReaderChapter(long chapterId, string bookId)
+    {
+        var uri = new Uri($"https://superapi.litnet.com/v2/chapters/{chapterId}/content");
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(Config.CancellationToken);
+        if (Config.Client.Timeout != Timeout.InfiniteTimeSpan) budget.CancelAfter(Config.Client.Timeout);
+        try
+        {
+            using var response = await SendApiAsync(uri, true, HttpCompletionOption.ResponseHeadersRead, budget.Token, reader: true);
+            response.EnsureDownloadSuccess();
+            if (response.Content.Headers.ContentLength > LitnetChapterArchive.MaxDecodedEntryBytes)
+                throw new InvalidOperationException("Ответ режима чтения Litnet превышает допустимый размер. Неполная книга не будет сохранена.");
+            await using var stream = await response.Content.ReadAsStreamAsync(budget.Token);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[32768];
+            int count;
+            while ((count = await stream.ReadAsync(chunk, budget.Token)) != 0)
+            {
+                if (buffer.Length + count > LitnetChapterArchive.MaxDecodedEntryBytes)
+                    throw new InvalidOperationException("Ответ режима чтения Litnet превышает допустимый размер. Неполная книга не будет сохранена.");
+                buffer.Write(chunk, 0, count);
+            }
+            budget.Token.ThrowIfCancellationRequested();
+            using var json = JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, checked((int)buffer.Length)));
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("chapterId", out var returnedId) || returnedId.ValueKind != JsonValueKind.Number || !returnedId.TryGetInt64(out var actualId) || actualId != chapterId ||
+                !root.TryGetProperty("bookId", out var returnedBook) || returnedBook.ValueKind != JsonValueKind.Number || !returnedBook.TryGetInt64(out var actualBook) ||
+                !long.TryParse(bookId, out var expectedBook) || actualBook != expectedBook ||
+                !root.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(content.GetString()))
+                throw new JsonException();
+            var html = content.GetString().AsHtmlDoc();
+            if (string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(html.DocumentNode.InnerText)) && html.QuerySelector("img, image") == null)
+                throw new JsonException();
+            // Reader отдаёт HTML, архив — JSON строк. Приводим к одной структуре:
+            // дальнейшие проверки пустой главы и обработка иллюстраций общие.
+            return JsonSerializer.Serialize(new[] { content.GetString() });
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException($"Litnet вернул некорректный ответ режима чтения для главы {chapterId}. Неполная книга не будет сохранена.");
+        }
+        catch (OperationCanceledException) when (!Config.CancellationToken.IsCancellationRequested && budget.IsCancellationRequested)
+        {
+            throw new TaskCanceledException("Litnet не передал главу в режиме чтения за отведённое время.",
+                new TimeoutException("Превышено время ожидания главы Litnet."), budget.Token);
+        }
     }
 
     private async Task<T> GetApiData<T>(Uri uri)
@@ -267,14 +364,16 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
     }
 
     private async Task<HttpResponseMessage> SendApiAsync(Uri uri, bool requiresSession,
-        HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead, CancellationToken? cancellationToken = null)
+        HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead, CancellationToken? cancellationToken = null, bool reader = false)
     {
         var ct = cancellationToken ?? Config.CancellationToken;
         for (var attempt = 0; ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             if (requiresSession) EnsureSessionAccepted();
-            using var request = GetDefaultMessage(PrepareApiUri(uri), ApiUrl);
+            using var request = reader ? new HttpRequestMessage(HttpMethod.Get, uri) { Version = HttpVersion.Version11 }
+                : GetDefaultMessage(PrepareApiUri(uri), ApiUrl);
+            if (reader) request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _token);
             if (IsLitnet)
             {
                 request.Headers.Accept.Clear();
@@ -284,7 +383,8 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
             }
             var response = await Config.Client.SendAsync(request, completion, ct);
             bool rejected;
-            try { rejected = requiresSession && _browserSession && await NeedsTokenRefresh(response, ct); }
+            try { rejected = requiresSession && _browserSession && (reader
+                ? response.StatusCode == HttpStatusCode.Unauthorized : await NeedsTokenRefresh(response, ct)); }
             catch { response.Dispose(); throw; }
             if (rejected && attempt == 0)
             {
@@ -328,6 +428,7 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
 
     private async Task<Book> GetCore(Uri url, bool includeSeries)
     {
+        if (_booknetWebSession) return await GetBooknetWebBook(url);
         EnsureSessionAccepted();
         var bookId = GetId(url);
 
@@ -343,6 +444,7 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
             CoAuthors = GetCoAuthors(litnetBook),
             Annotation = GetAnnotation(litnetBook),
             Seria = includeSeries ? await GetSeria(uri, litnetBook) : null,
+            Genres = _cachedGenres,
             Lang = litnetBook.Lang
         };
 
@@ -364,6 +466,31 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
         return _cachedSeries;
     }
 
+    private static string[] ReadGenres(HtmlDocument doc, Uri url)
+    {
+        // Подтверждено сохранённой карточкой Litnet 640815: Book.genre в JSON-LD.
+        // Читаем уже полученную страницу серии, без нового HTTP и без жанров рекомендаций.
+        foreach (var script in doc.DocumentNode.Descendants("script").Where(node =>
+                     node.GetAttributeValue("type", "").Equals("application/ld+json", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (script.InnerHtml.Length > 2 * 1024 * 1024) continue;
+            try
+            {
+                using var json = JsonDocument.Parse(script.InnerHtml);
+                var root = json.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("@type", out var type)
+                    || type.ValueKind != JsonValueKind.String || type.GetString() != "Book"
+                    || !root.TryGetProperty("url", out var location) || location.ValueKind != JsonValueKind.String
+                    || !Uri.TryCreate(location.GetString(), UriKind.Absolute, out var source)
+                    || !source.IdnHost.Equals(url.IdnHost, StringComparison.OrdinalIgnoreCase) || source.AbsolutePath != url.AbsolutePath
+                    || !root.TryGetProperty("genre", out var genres) || genres.ValueKind != JsonValueKind.String) continue;
+                return BookGenres.Normalize(genres.GetString().Split(',', StringSplitOptions.RemoveEmptyEntries));
+            }
+            catch (JsonException) { /* Необязательные метаданные не должны ломать книгу. */ }
+        }
+        return [];
+    }
+
     private async Task<Seria> GetSeriaCore(Uri url, LitnetBookResponse book)
     {
         // Серия — необязательные метаданные: не задерживаем книгу на пользовательские 1000+ секунд.
@@ -377,6 +504,7 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
             response.EnsureDownloadSuccess();
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             var doc = stream.AsHtmlDoc();
+            _cachedGenres = ReadGenres(doc, url);
             var a = doc.QuerySelector("div.book-view-info-coll a[href*='sort=cycles']")
                 // В новой карточке подпись «Цикл» осталась, но старой обёртки больше нет.
                 ?? doc.QuerySelectorAll("span.meta-name")
@@ -457,13 +585,14 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
 
     protected override HttpRequestMessage GetImageRequestMessage(Uri uri)
     {
-        if (uri.IsSameHost(SystemUrl) || uri.IsSameSubDomain(SystemUrl))
-        {
-            // CDN должен получать запрос на свой адрес: URI, TLS/SNI и Host должны совпадать.
-            return GetDefaultMessage(uri, uri);
-        }
-
-        return base.GetImageRequestMessage(uri);
+        // CDN должен получать запрос на свой адрес: URI, TLS/SNI и Host должны совпадать.
+        var request = uri.IsSameHost(SystemUrl) || uri.IsSameSubDomain(SystemUrl)
+            ? GetDefaultMessage(uri, uri)
+            : base.GetImageRequestMessage(uri);
+        // Как при переходе из браузера на внешний хост картинки: только origin сайта,
+        // без пути книги, параметров ссылки и данных входа.
+        request.Headers.Referrer = new Uri(SystemUrl.GetLeftPart(UriPartial.Authority) + "/");
+        return request;
     }
 
     private HttpRequestMessage GetDefaultMessage(Uri uri, Uri host, HttpContent content = null)
@@ -497,7 +626,13 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
         if (contents.Any(content => content == null || content.Id <= 0))
             throw new InvalidOperationException("Litnet вернул некорректное оглавление. Неполная книга не будет сохранена.");
 
-        var selected = SliceToc(contents.DistinctBy(content => content.Id).ToList(), content => content.Title).ToList();
+        var uniqueContents = contents.DistinctBy(content => content.Id).ToList();
+        var chapterPositions = uniqueContents.Select((chapter, index) => (chapter.Id, Position: index + 1))
+            .ToDictionary(chapter => chapter.Id, chapter => chapter.Position);
+        var selected = SliceToc(uniqueContents, content => content.Title).ToList();
+        Config.Logger.LogDebug("Litnet: оглавление — {Total} уникальных глав; выбрано {Selected}. Доступ выбранных глав: access=true — {Granted}, access=false — {Denied}, access=null (поле отсутствует или не задано) — {Unknown}.",
+            uniqueContents.Count, selected.Count, selected.Count(content => content.Access == true),
+            selected.Count(content => content.Access == false), selected.Count(content => content.Access == null));
         var inaccessible = selected.Count(content => content.Access == false);
         if (inaccessible > 0)
         {
@@ -512,7 +647,7 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
         {
             Config.CancellationToken.ThrowIfCancellationRequested();
             Config.Logger.LogInformation("Получаю текст глав Litnet {Start}–{End} из {Total}", result.Count + 1, result.Count + batch.Length, selected.Count);
-            var map = await GetChapterBatch(token, batch);
+            var map = await GetChapterBatch(token, batch, chapterPositions, bookId);
             foreach (var content in batch)
             {
                 Config.CancellationToken.ThrowIfCancellationRequested();
@@ -546,12 +681,20 @@ public abstract class LitnetGetterBase(BookGetterConfig config) : GetterBase(con
         return result;
     }
 
+    private static string AccessLabel(bool? access) => access switch
+    {
+        true => "true",
+        false => "false",
+        null => "null (поле отсутствует или не задано)"
+    };
+
     private void ClearBookCache()
     {
         _cachedBookId = null;
         _cachedBook = null;
         _seriesLoaded = false;
         _cachedSeries = null;
+        _cachedGenres = [];
         _coverLoaded = false;
         _cachedCover?.Dispose();
         _cachedCover = null;

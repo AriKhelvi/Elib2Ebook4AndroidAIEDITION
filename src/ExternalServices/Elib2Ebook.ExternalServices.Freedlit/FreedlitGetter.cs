@@ -51,7 +51,14 @@ public class FreedlitGetter(BookGetterConfig config) : GetterBase(config)
     private void SetToken()
     {
         Config.Client.DefaultRequestHeaders.Remove("X-XSRF-TOKEN");
-        Config.Client.DefaultRequestHeaders.Add("X-XSRF-TOKEN", HttpUtility.UrlDecode(Config.CookieContainer.GetAllCookies().FirstOrDefault(c => c.Name == "XSRF-TOKEN").Value));
+        var browser = BrowserSiteSession.FromSiteAuthSession(Config.Options.SiteSession) != null;
+        var cookie = browser ? Config.GetBrowserCookie(SystemUrl, "XSRF-TOKEN")
+            : Config.CookieContainer.GetCookies(SystemUrl)["XSRF-TOKEN"]?.Value;
+        if (string.IsNullOrWhiteSpace(cookie))
+            throw new InvalidOperationException("Freedlit не выдал служебный токен для чтения. Откройте сайт и перехватите сеанс заново.");
+        var token = HttpUtility.UrlDecode(cookie);
+        if (browser) Config.SetBrowserHeader(SystemUrl, "X-XSRF-TOKEN", token);
+        else Config.Client.DefaultRequestHeaders.Add("X-XSRF-TOKEN", token);
     }
 
     public override async Task<Book> Get(Uri url)

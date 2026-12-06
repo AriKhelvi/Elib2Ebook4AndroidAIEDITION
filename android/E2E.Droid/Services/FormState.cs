@@ -10,10 +10,9 @@ namespace E2E.Droid.Services;
 public sealed class FormState
 {
     public string Urls { get; set; } = string.Empty;
-    public string Login { get; set; } = string.Empty;
-    public string Password { get; set; } = string.Empty;
-    public bool RememberCredentials { get; set; } = true;
-    public bool ShowAuth { get; set; }
+    public bool SeparateEditions { get; set; }
+    public bool SeriesSelectionActive { get; private set; }
+    public string SelectedSeriesTitle { get; private set; }
     public bool ShowRange { get; set; }
     public bool RangeByName { get; set; }
     public string StartNum { get; set; } = string.Empty;
@@ -21,9 +20,35 @@ public sealed class FormState
     public string StartName { get; set; } = string.Empty;
     public string EndName { get; set; } = string.Empty;
 
-    /// <summary>Хост, для которого в форму подставлены сохранённые логин и пароль.</summary>
-    public string CredentialsHost { get; set; }
+    public void ResetSeriesSelection()
+    {
+        SeriesSelectionActive = false;
+        SelectedSeriesTitle = null;
+    }
 
-    /// <summary>Логин в форме подставлен из хранилища, а не введён вручную.</summary>
-    public bool CredentialsAutoFilled { get; set; }
+    public void ApplySeriesSelection(BookSeriesSelection selection)
+    {
+        var urls = selection.Books.Where(book => string.IsNullOrWhiteSpace(book.UnsupportedReason))
+            .Select(book => book.Url.AbsoluteUri).Distinct(StringComparer.Ordinal).ToArray();
+        if (urls.Length == 0) throw new InvalidOperationException("Выберите хотя бы одну поддерживаемую книгу серии.");
+        Urls = string.Join('\n', urls);
+        SeriesSelectionActive = true;
+        SelectedSeriesTitle = selection.Series.Title;
+        SeparateEditions = true;
+        StartNum = EndNum = StartName = EndName = string.Empty;
+        RangeByName = ShowRange = false;
+    }
+
+    // Порядок скачивания остаётся порядком серии. Контекст выбора текстового формата — отдельный.
+    public string FormatContextUrl()
+    {
+        var urls = Formatting.ParseUrls(Urls);
+        return SeriesSelectionActive
+            ? urls.FirstOrDefault(url => !FormatSupport.IsAudio(url) && !FormatSupport.IsComic(url)) ?? urls.FirstOrDefault()
+            : urls.FirstOrDefault();
+    }
+
+    public IReadOnlyDictionary<string, string> SeriesFormats(string textFormat)
+        => Formatting.ParseUrls(Urls).ToDictionary(url => url, url => FormatSupport.ForUrl(url, textFormat), StringComparer.Ordinal);
+
 }

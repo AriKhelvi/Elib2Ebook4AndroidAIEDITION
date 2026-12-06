@@ -125,7 +125,49 @@
         }, 50);
     });
 
+    const exportDialogs = new WeakMap();
     window.e2e = {
+        // Секреты остаются в компоненте: этот помощник управляет только фокусом и закрытием окна.
+        accountExportDialog: {
+            open: (dialog, receiver) => {
+                if (!exportDialogs.has(dialog)) {
+                    const clearInput = () => dialog.querySelectorAll('input[type="password"]').forEach(input => { input.value = ''; });
+                    const state = { opener: null };
+                    const onCancel = event => {
+                        event.preventDefault();
+                        clearInput();
+                        receiver.invokeMethodAsync('CancelExportDialog').catch(() => {}).finally(() => {
+                            if (dialog.open) dialog.close();
+                        });
+                    };
+                    const onClose = () => {
+                        clearInput();
+                        if (state.opener?.isConnected) state.opener.focus();
+                        receiver.invokeMethodAsync('OnExportDialogClosed').catch(() => {});
+                    };
+                    dialog.addEventListener('cancel', onCancel);
+                    dialog.addEventListener('close', onClose);
+                    exportDialogs.set(dialog, Object.assign(state, { onCancel, onClose, clearInput }));
+                }
+                if (!dialog.open) {
+                    exportDialogs.get(dialog).opener = document.activeElement;
+                    dialog.showModal();
+                    dialog.querySelector('[autofocus]')?.focus();
+                }
+            },
+            close: dialog => { if (dialog.open) dialog.close(); },
+            dispose: dialog => {
+                const handlers = exportDialogs.get(dialog);
+                if (handlers) {
+                    handlers.clearInput();
+                    dialog.removeEventListener('cancel', handlers.onCancel);
+                    dialog.removeEventListener('close', handlers.onClose);
+                    exportDialogs.delete(dialog);
+                    if (handlers.opener?.isConnected) handlers.opener.focus();
+                }
+                if (dialog.open) dialog.close();
+            }
+        },
         // Между двумя requestAnimationFrame браузер получает возможность отрисовать первый кадр.
         afterFirstPaint: () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
         // 'system' | 'light' | 'dark' | 'amoled' | 'eink'

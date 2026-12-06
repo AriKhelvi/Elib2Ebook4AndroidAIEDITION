@@ -26,6 +26,7 @@ public static class GetterResolver
         {
             _assemblyNames = assemblyNames.ToArray();
             _getterTypes = null;
+            _probes = null;
         }
     }
 
@@ -84,6 +85,17 @@ public static class GetterResolver
     /// </summary>
     public static bool IsSupported(Uri url)
     {
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
+        if (IsSeriesUrl(url)) return false;
+        return Probes().Any(p =>
+        {
+            try { return p.IsSameUrl(url); }
+            catch { return false; }
+        });
+    }
+
+    private static IReadOnlyList<GetterBase> Probes()
+    {
         lock (Sync)
         {
             if (_probes == null)
@@ -104,23 +116,56 @@ public static class GetterResolver
 
                 _probes = probes;
             }
+            return _probes;
         }
+    }
 
-        return _probes.Any(p =>
+    /// <summary>Отдельная возможность: страницу серии нельзя принимать за книгу в обычном Create.</summary>
+    public static bool CanGetSeries(Uri url) => MatchesSeries(url, false);
+
+    public static bool IsSeriesUrl(Uri url) => MatchesSeries(url, true);
+
+    private static bool MatchesSeries(Uri url, bool directSeries)
+    {
+        if (!SafeSeriesAddress(url)) return false;
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
+        using var config = new BookGetterConfig(new Options(), null, null, null,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        return Probes().Any(getter =>
         {
             try
             {
-                return p.IsSameUrl(url);
+                var provider = BookSeriesProviders.Create(getter, config);
+                return provider?.CanGetSeries(url) == true && (!directSeries || provider.IsSeriesUrl(url));
             }
-            catch
-            {
-                return false;
-            }
+            catch { return false; }
         });
     }
 
+    public static (GetterBase Getter, IBookSeriesProvider Provider) CreateSeriesProvider(BookGetterConfig config, Uri url)
+    {
+        if (!SafeSeriesAddress(url)) throw new ArgumentException("Некорректная ссылка на книгу или серию.");
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
+        foreach (var type in GetterTypes)
+        {
+            GetterBase getter;
+            try { getter = (GetterBase)Activator.CreateInstance(type, config)!; }
+            catch { continue; }
+            var provider = BookSeriesProviders.Create(getter, config);
+            if (provider?.CanGetSeries(url) == true) return (getter, provider);
+            // Как и в Create, чужой getter не Dispose: он владеет общим config.
+        }
+        throw new ArgumentException("Для этой ссылки поиск книжных серий пока не поддерживается.");
+    }
+
+    private static bool SafeSeriesAddress(Uri url)
+        => url is { IsAbsoluteUri: true, IsDefaultPort: true } && string.IsNullOrEmpty(url.UserInfo) &&
+           url.Scheme is "http" or "https";
+
     public static GetterBase Create(BookGetterConfig config, Uri url)
     {
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
+        if (IsSeriesUrl(url)) throw new ArgumentException("Это страница серии. Сначала выберите книги для скачивания.");
         // Неподошедшие геттеры не диспозим: GetterBase.Dispose() освобождает общий BookGetterConfig
         foreach (var type in GetterTypes)
         {
@@ -137,6 +182,15 @@ public static class GetterResolver
     /// <summary>Основной сайт загрузчика: его зеркала делят ограничение запросов в одном запуске.</summary>
     internal static string SiteHost(Uri url)
     {
+        var host = CredentialHost(url);
+        // Общий API не делает хранилища входов и cookies разных доменов взаимозаменяемыми.
+        return host == "mangalib.org" ? "mangalib.me" : host;
+    }
+
+    /// <summary>Точный ключ входа загрузчика. Пользовательское зеркало использует исходный сайт.</summary>
+    internal static string CredentialHost(Uri url)
+    {
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
         var site = url;
         try
         {
@@ -154,7 +208,42 @@ public static class GetterResolver
         }
         var host = site.IdnHost.ToLowerInvariant();
         if (host.StartsWith("www.", StringComparison.Ordinal)) host = host[4..];
-        // MangaLibOrgGetter выделен в отдельный класс, но использует тот же сайт API (SiteId=1).
-        return host == "mangalib.org" ? "mangalib.me" : host;
+        return host;
+    }
+
+    public static Uri CanonicalSite(Uri url)
+    {
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
+        using var config = new BookGetterConfig(new Options(), null, null, null,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var property = typeof(GetterBase).GetProperty("SystemUrl", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        // Корень сайта может не распознаваться IsSameUrl: например, Яндекс разделяет книги,
+        // аудиокниги и комиксы по пути. Для настроек достаточно объявленного SystemUrl.
+        Uri exactOrigin = null;
+        foreach (var type in GetterTypes)
+        {
+            try
+            {
+                var getter = (GetterBase)Activator.CreateInstance(type, config)!;
+                if (property.GetValue(getter) is not Uri site) continue;
+                if (getter.IsSameUrl(url)) return site;
+                if (SiteMirrorRoute.SameOrigin(url, site)) exactOrigin ??= site;
+            }
+            catch { /* Загрузчик с нестандартным конструктором не доступен в списке сайтов. */ }
+        }
+        return exactOrigin ?? throw new ArgumentException($"В этой сборке нет загрузчика сайта {url.Host}.");
+    }
+
+    /// <summary>Фиксируется при старте задания, чтобы дальнейшая смена активного зеркала не меняла загрузку.</summary>
+    public static SiteMirrorRoute ResolveMirror(Uri url)
+    {
+        var direct = SiteMirrorRegistry.Shared.Resolve(url);
+        if (direct != null) return direct;
+        try
+        {
+            var route = SiteMirrorRegistry.Shared.Resolve(CanonicalSite(url));
+            return route == null ? null : new SiteMirrorRoute(url, route.CanonicalOrigin, route.MirrorOrigin, route.TrustCredentials);
+        }
+        catch (ArgumentException) { return null; }
     }
 }

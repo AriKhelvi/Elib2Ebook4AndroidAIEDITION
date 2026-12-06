@@ -1,5 +1,7 @@
 using System.Reflection;
+using System.Text.Json;
 using E2E.Droid.Services;
+using Elib2Ebook.DomainServices.Misc;
 
 namespace ServiceTests;
 
@@ -38,6 +40,66 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.NotEmpty(_toasts.Toasts);
         Assert.False(_storage.CancellationWasRequested);
         Assert.False((bool)typeof(DiagnosticsRunner).GetField("_completed", PrivateInstance)!.GetValue(runner)!);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiagnosticReportGoesToBooksSubfolderAndDownloadLogKeepsItsOwnFolder(bool allSites)
+    {
+        var books = new CapturingStorage { DestinationLabel = "SD/Books" };
+        var logs = new CapturingStorage { DestinationLabel = "Internal/Logs" };
+        var settings = new AppSettings();
+        var downloads = new DownloadManager(settings, books, _platform, null, _toasts);
+        var runner = new DiagnosticsRunner(settings, books, _platform, downloads, _toasts, logs);
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+
+        await InvokeAsync(runner, "RunAsync", stop.Token, allSites);
+
+        Assert.Equal(1, books.SaveCalls);
+        Assert.Equal(0, logs.SaveCalls);
+        Assert.Equal("diagnostics", runner.Result.Folder);
+        Assert.Matches(@"^E2E4A-0\.2\.1-dev\.test-\d{8}-\d{6}\.txt$", runner.Result.Name);
+        Assert.Equal($"SD/Books/diagnostics/{runner.Result.Name}", runner.ResultLocation);
+        Assert.False(books.CancellationWasRequested);
+        Assert.Contains("# Итог:", books.Text);
+        Assert.Contains("Сценарий не завершён", books.Text);
+        if (allSites) Assert.Contains("# Итог по сайтам/примерам:", books.Text);
+        Assert.False(Directory.Exists(books.LastSourceDir));
+        Assert.Contains(_toasts.Toasts, toast => toast.Text.Contains(runner.ResultLocation));
+
+        var savedLocation = runner.ResultLocation;
+        books.DestinationLabel = "Other/Books";
+        Assert.Equal(savedLocation, runner.ResultLocation);
+        var downloadLog = await runner.SaveDownloadLogAsync();
+        Assert.Equal(1, books.SaveCalls);
+        Assert.Equal(1, logs.SaveCalls);
+        Assert.Equal(string.Empty, downloadLog.Folder);
+        Assert.Matches(@"^E2E4A-0\.2\.1-dev\.test-\d{8}-\d{6}\.txt$", downloadLog.Name);
+    }
+
+    [Fact]
+    public async Task MissingBookFolderKeepsReportCopyableWithoutClaimingSaveOrUsingLogFolder()
+    {
+        var books = new CapturingStorage { SaveError = new IOException("SD unavailable") };
+        var logs = new CapturingStorage();
+        var settings = new AppSettings();
+        var downloads = new DownloadManager(settings, books, _platform, null, _toasts);
+        var runner = new DiagnosticsRunner(settings, books, _platform, downloads, _toasts, logs);
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+
+        await InvokeAsync(runner, "RunAsync", stop.Token, true);
+
+        Assert.Null(runner.Result);
+        Assert.Null(runner.ResultLocation);
+        Assert.Contains("diagnostics", runner.Summary);
+        Assert.Contains("не сохранился", runner.Summary);
+        Assert.Contains(runner.ReportLines, line => line.Contains("# Итог по сайтам/примерам:"));
+        Assert.Equal(0, logs.SaveCalls);
+        Assert.DoesNotContain(_toasts.Toasts, toast => toast.Kind == ToastKind.Success);
+        Assert.False(Directory.Exists(books.LastSourceDir));
     }
 
     [Theory]
@@ -119,6 +181,85 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Equal(invalidImage ? 1 : 0, typeof(DiagnosticsRunner).GetField("_failed", PrivateInstance)!.GetValue(runner));
         Assert.Equal(0, typeof(DiagnosticsRunner).GetField("_warnings", PrivateInstance)!.GetValue(runner));
         Assert.Contains(runner.Log, line => line.Contains("временные книги удалены"));
+        AssertValidationSummary(runner, invalidImage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SiteProbeStructuredSummaryMatchesArchiveValidation(bool invalidImage)
+    {
+        using var fixture = new DiagnosticComicResolverScope();
+        var runner = CreateRunner();
+        var item = new SiteDiagnosticCase("comic", "mangalib.me",
+            "https://mangalib.me/ru/manga/" + (invalidImage ? "invalid" : "valid"), null, null, Images: true);
+
+        var outcome = await (Task<SiteProbeOutcome>)Invoke(runner, "RunSiteProbeAsync", item, CancellationToken.None);
+
+        Assert.Equal(invalidImage ? SiteDiagnosticStatus.Error : SiteDiagnosticStatus.Ok, outcome.Status);
+        AssertValidationSummary(runner, invalidImage);
+    }
+
+    [Fact]
+    public void CancellationAfterPipelineDuringOutputCheckDoesNotKeepCompletedSummary()
+    {
+        var report = new OperationReport();
+        report.SetStage(DownloadStage.Completed); // Конвейер уже собрал файл, но диагностика ещё не проверила его.
+        using var stop = new CancellationTokenSource();
+        Func<IReadOnlyList<DiagnosticCheck>> checkOutput = () =>
+        {
+            Assert.Equal(DownloadStage.Validation, report.Stage);
+            stop.Cancel();
+            return [new(true, "Проверка файла")];
+        };
+        var method = typeof(DiagnosticsRunner).GetMethod("CheckProbeOutput", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+        var error = Assert.Throws<TargetInvocationException>(() => method.Invoke(null, [report, checkOutput, stop.Token]));
+
+        Assert.IsAssignableFrom<OperationCanceledException>(error.InnerException);
+        Assert.Equal(DownloadStage.Validation, report.Stage);
+        Assert.Equal(DownloadFailureCategory.Cancelled, report.Failure!.Category);
+        Assert.Equal(DownloadStage.Validation, report.Failure.Stage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OutputValidationDoesNotTreatWarningsAsErrorsOrPutCheckTextInStructuredReport(bool failed)
+    {
+        var report = new OperationReport();
+        report.SetStage(DownloadStage.Completed);
+        Func<IReadOnlyList<DiagnosticCheck>> checkOutput = () =>
+            [new(false, "private-fixture-token-author-text", Warning: !failed)];
+        var method = typeof(DiagnosticsRunner).GetMethod("CheckProbeOutput", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+        method.Invoke(null, [report, checkOutput, CancellationToken.None]);
+
+        Assert.Equal(failed ? DownloadStage.Validation : DownloadStage.Completed, report.Stage);
+        if (failed) Assert.Equal(DownloadFailureCategory.InvalidOutput, report.Failure!.Category);
+        else Assert.Null(report.Failure);
+        Assert.DoesNotContain("private-fixture-token-author-text", string.Join('\n', report.ExportLines()));
+    }
+
+    private static void AssertValidationSummary(DiagnosticsRunner runner, bool failed)
+    {
+        var events = runner.ReportLines.Where(line => line.StartsWith("# E2E-REPORT ", StringComparison.Ordinal))
+            .Select(line =>
+            {
+                using var json = JsonDocument.Parse(line[13..]);
+                return json.RootElement.Clone();
+            }).ToArray();
+        var summary = Assert.Single(events, item => item.TryGetProperty("Event", out var kind) && kind.GetString() == "summary");
+        Assert.Equal(failed ? "Validation" : "Completed", summary.GetProperty("Stage").GetString());
+        if (failed)
+        {
+            Assert.Equal("InvalidOutput", summary.GetProperty("Failure").GetProperty("Category").GetString());
+            Assert.Equal("Validation", summary.GetProperty("Failure").GetProperty("Stage").GetString());
+        }
+        else Assert.Equal(JsonValueKind.Null, summary.GetProperty("Failure").ValueKind);
+        var lastStage = events.Where(item => item.TryGetProperty("Data", out _)).Select(item => item.GetProperty("Data"))
+            .Last(item => item.GetProperty("Event").GetString() == "stage");
+        Assert.Equal(failed ? "Validation" : "Completed", lastStage.GetProperty("Stage").GetString());
     }
 
     [Fact]
@@ -236,7 +377,106 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Equal(!images, options.NoImage);
         Assert.False(options.Cover);
         Assert.False(options.Additional);
+        Assert.False(options.AllowAudioDownload);
         Assert.Equal(images ? ["cbz"] : new[] { "fb2", "epub" }, options.Format);
+    }
+
+    [Theory]
+    [InlineData(120, 4, 120, true)]
+    [InlineData(120, 4, 60, false)]
+    [InlineData(120, 4, 59.99, false)]
+    [InlineData(5, 4, 5, false)]
+    [InlineData(5, 4, 4.99, false)]
+    [InlineData(10, 3, 1, false)]
+    [InlineData(11, 3, 120, false)]
+    [InlineData(5, 2, 120, false)]
+    [InlineData(5, 1, 120, false)]
+    public void AllSitesDelayGuardUsesOverallProbeBudgetNotNetworkTimeout(int timeout, int mode, double delay, bool blocked)
+    {
+        var settings = new AppSettings { Timeout = timeout, DelayMode = mode, CustomDelaySeconds = delay };
+
+        var problem = typeof(DiagnosticsRunner).GetMethod("GetAllSitesSettingsProblem", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [settings]);
+
+        Assert.Equal(blocked, problem != null);
+        Assert.Equal(timeout, settings.Timeout);
+        Assert.Equal(mode, settings.DelayMode);
+        Assert.Equal(delay, settings.CustomDelaySeconds);
+    }
+
+    [Fact]
+    public void SiteMinimumIsCheckedSeparatelyWithoutBlamingTheNetwork()
+    {
+        var guard = typeof(DiagnosticsRunner).GetMethod("GetSiteMinimumDelayProblem", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert.Null(guard.Invoke(null, [new Uri("https://unrelated.example/book"), 5d, 90d]));
+        var detail = (string)guard.Invoke(null, [new Uri("https://boovell.ru/story/book"), 120d, 15d]);
+        Assert.Contains("15", detail);
+        Assert.Contains("короткую диагностику", detail);
+        Assert.Null(guard.Invoke(null, [new Uri("https://boovell.ru/story/book"), 5d, 90d]));
+    }
+
+    [Fact]
+    public async Task IncompatibleAllSitesDelayPreservesPreviousReportAndReleasesReservations()
+    {
+        var settings = new AppSettings { Timeout = 120, DelayMode = 4, CustomDelaySeconds = 120 };
+        var downloads = new DownloadManager(settings, _storage, _platform, null, _toasts);
+        var runner = new DiagnosticsRunner(settings, _storage, _platform, downloads, _toasts, _storage);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        // Готовый предыдущий отчёт без обращения к сети.
+        await InvokeAsync(runner, "RunAsync", cancelled.Token, true);
+        var previousReport = runner.ReportLines.ToArray();
+        var previousResult = runner.Result;
+        var previousStatus = runner.Status;
+        var savedReport = _storage.Text;
+        var path = Path.Combine(FileSystem.AppDataDirectory, "logs", "diagnostics-last.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, "Предыдущая диагностика на диске");
+
+        // Повторное нажатие тоже должно быть отклонено без фонового задания.
+        await runner.StartAllSitesAsync();
+        await runner.StartAllSitesAsync();
+
+        Assert.False(runner.IsRunning);
+        Assert.False(downloads.IsBusy);
+        Assert.Equal(0, _platform.NotificationPermissionRequests);
+        Assert.Equal(previousReport, runner.ReportLines);
+        Assert.Same(previousResult, runner.Result);
+        Assert.Equal(previousStatus, runner.Status);
+        Assert.Equal(savedReport, _storage.Text);
+        Assert.Equal("Предыдущая диагностика на диске", await File.ReadAllTextAsync(path));
+        Assert.Equal(120, settings.CustomDelaySeconds);
+        Assert.True(downloads.TryReserveDiagnostics(out var lease));
+        lease.Dispose();
+        Assert.Contains(_toasts.Toasts, toast => toast.Kind == ToastKind.Error &&
+            toast.Text.Contains("Проверка всех сайтов не запущена") && toast.Text.Contains("положение 2"));
+    }
+
+    [Fact]
+    public async Task DelayChangedDuringAllSitesRunSkipsNextProbeBeforeCallingGetter()
+    {
+        using var fixture = RateLimitFixture.Use();
+        var settings = new AppSettings { DelayMode = 2 };
+        var downloads = new DownloadManager(settings, _storage, _platform, null, _toasts);
+        var runner = new DiagnosticsRunner(settings, _storage, _platform, downloads, _toasts, _storage);
+        var first = new SiteDiagnosticCase("first", "ratelimit.test", RateLimitFixture.Site + "/first", null, null);
+        var firstOutcome = await (Task<SiteProbeOutcome>)Invoke(runner, "RunSiteProbeAsync", first, CancellationToken.None);
+        Assert.Equal(SiteDiagnosticStatus.Ok, firstOutcome.Status);
+        Assert.Single(RateLimitFixture.Requests);
+        settings.DelayMode = 4;
+        settings.CustomDelaySeconds = 120;
+
+        var second = first with { Id = "second", BookUrl = RateLimitFixture.Site + "/second" };
+        var secondOutcome = await (Task<SiteProbeOutcome>)Invoke(runner, "RunSiteProbeAsync", second, CancellationToken.None);
+
+        Assert.Equal(SiteDiagnosticStatus.Skipped, secondOutcome.Status);
+        Assert.Contains("настроек приложения", secondOutcome.Detail);
+        Assert.Contains("положение 2", secondOutcome.Detail);
+        Assert.Single(RateLimitFixture.Requests);
+        settings.DelayMode = 2;
+        var thirdOutcome = await (Task<SiteProbeOutcome>)Invoke(runner, "RunSiteProbeAsync", second, CancellationToken.None);
+        Assert.Equal(SiteDiagnosticStatus.Ok, thirdOutcome.Status);
+        Assert.Equal(2, RateLimitFixture.Requests.Count);
     }
 
     [Theory]
@@ -366,6 +606,8 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         StartupLog.Begin(logs);
         StartupLog.MarkReady();
         File.WriteAllText(Path.Combine(logs, "diagnostics-last.log"), "Старая диагностика");
+        File.WriteAllText(Path.Combine(logs, "download-events.jsonl"), "Старые события скачивания");
+        File.WriteAllText(Path.Combine(logs, "diagnostics-events.jsonl"), "Старые события диагностики");
         var book = Path.Combine(FileSystem.AppDataDirectory, "book.fb2");
         var history = Path.Combine(FileSystem.AppDataDirectory, "history.json");
         var exported = Path.Combine(logs, "E2E-diagnostics-exported.txt");
@@ -386,7 +628,7 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Empty(StartupLog.FailedLines());
         Assert.Null(runner.Summary);
         Assert.Null(runner.Result);
-        foreach (var name in new[] { "download.log", "diagnostics-last.log", "startup.log", "startup-failed.log" })
+        foreach (var name in new[] { "download.log", "diagnostics-last.log", "startup.log", "startup-failed.log", "download-events.jsonl", "diagnostics-events.jsonl" })
             Assert.False(File.Exists(Path.Combine(logs, name)));
         foreach (var path in new[] { book, history, exported }) Assert.Equal("Сохранённые данные", File.ReadAllText(path));
         Assert.True(runner.TryClearLogs(out error), error);
@@ -482,19 +724,26 @@ public sealed class DiagnosticsRunnerTests : IDisposable
 
     private sealed class CapturingStorage : ILogStorage
     {
-        public string DestinationLabel => "Тестовая папка";
+        public string DestinationLabel { get; set; } = "Тестовая папка";
         public string Text { get; private set; }
+        public int SaveCalls { get; private set; }
+        public string LastSourceDir { get; private set; }
+        public Exception SaveError { get; set; }
         public bool CancellationWasRequested { get; private set; }
         public Task<bool> WriteAccess { get; set; } = Task.FromResult(true);
 
         public async Task<IReadOnlyList<SavedFile>> SaveTreeAsync(string sourceDir, Func<SavedFile, SavedFile> decorate,
             CancellationToken cancellationToken = default, IProgress<StorageProgress> progress = null)
         {
+            SaveCalls++;
+            LastSourceDir = sourceDir;
             CancellationWasRequested = cancellationToken.IsCancellationRequested;
             cancellationToken.ThrowIfCancellationRequested();
-            var path = Assert.Single(Directory.EnumerateFiles(sourceDir, "*.txt"));
+            if (SaveError != null) throw SaveError;
+            var path = Assert.Single(Directory.EnumerateFiles(sourceDir, "*.txt", SearchOption.AllDirectories));
             Text = await File.ReadAllTextAsync(path, cancellationToken);
-            return [decorate(new SavedFile { Name = Path.GetFileName(path), Uri = "content://test/report", Size = new FileInfo(path).Length })];
+            return [decorate(new SavedFile { Name = Path.GetFileName(path), Uri = "content://test/report", Size = new FileInfo(path).Length,
+                Folder = Path.GetDirectoryName(Path.GetRelativePath(sourceDir, path))?.Replace('\\', '/') ?? string.Empty })];
         }
 
         public Task<bool> EnsureWriteAccessAsync() => WriteAccess;
@@ -514,7 +763,8 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         public bool SupportsDynamicColor => false;
         public bool IsBackgroundWorkRunning => true;
         public bool IsIgnoringBatteryOptimizations => true;
-        public Task RequestNotificationPermissionAsync() => Task.CompletedTask;
+        public int NotificationPermissionRequests { get; private set; }
+        public Task RequestNotificationPermissionAsync() { NotificationPermissionRequests++; return Task.CompletedTask; }
         public void StartBackgroundWork(string text) { }
         public void UpdateBackgroundWork(string text) { }
         public void StopBackgroundWork() { }

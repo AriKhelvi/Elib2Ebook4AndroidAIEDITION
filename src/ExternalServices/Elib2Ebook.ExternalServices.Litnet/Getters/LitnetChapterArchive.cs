@@ -15,8 +15,18 @@ internal static class LitnetChapterArchive
     internal const int MaxDecodedTotalBytes = 128 * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    public static async Task<Dictionary<long, string>> ReadAsync(Stream zipStream,
+    public static Task<Dictionary<long, string>> ReadAsync(Stream zipStream,
         IReadOnlyCollection<long> requested, string appKey, CancellationToken cancellationToken)
+        => ReadCoreAsync(zipStream, requested, appKey, cancellationToken, requireComplete: true);
+
+    // Только для последующего получения пропусков через официальный reader API.
+    // Проверки имён, ID, дубликатов, расшифровки и размеров остаются обязательными.
+    public static Task<Dictionary<long, string>> ReadAvailableAsync(Stream zipStream,
+        IReadOnlyCollection<long> requested, string appKey, CancellationToken cancellationToken)
+        => ReadCoreAsync(zipStream, requested, appKey, cancellationToken, requireComplete: false);
+
+    private static async Task<Dictionary<long, string>> ReadCoreAsync(Stream zipStream,
+        IReadOnlyCollection<long> requested, string appKey, CancellationToken cancellationToken, bool requireComplete)
     {
         ArgumentNullException.ThrowIfNull(zipStream);
         ArgumentNullException.ThrowIfNull(requested);
@@ -44,15 +54,16 @@ internal static class LitnetChapterArchive
                 if (entry.Length > MaxEncryptedEntryBytes)
                     throw Failure($"Архив главы {id} превышает допустимый размер.");
             }
-            var missing = expected.Count - entries.Count;
-            if (missing != 0)
-                throw Failure($"Litnet не вернул {missing} из {expected.Count} запрошенных глав.");
+            var missing = requested.Where(id => !entries.ContainsKey(id)).ToArray();
+            if (requireComplete && missing.Length != 0)
+                throw new LitnetIncompleteChapterArchiveException(expected.Count, missing);
 
             var result = new Dictionary<long, string>();
             long decodedTotal = 0;
             foreach (var id in requested)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (!entries.ContainsKey(id)) continue;
                 byte[] encrypted = null;
                 byte[] decrypted = null;
                 byte[] key = null;

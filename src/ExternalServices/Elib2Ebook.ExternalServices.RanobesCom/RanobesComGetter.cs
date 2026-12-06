@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.RegularExpressions;
 using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
@@ -11,7 +10,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.RanobesCom;
 
-public class RanobesComGetter(BookGetterConfig config) : GetterBase(config)
+public partial class RanobesComGetter(BookGetterConfig config) : GetterBase(config)
 {
     protected override Uri SystemUrl => new("https://ranobes.com/");
 
@@ -105,52 +104,4 @@ public class RanobesComGetter(BookGetterConfig config) : GetterBase(config)
         return !string.IsNullOrWhiteSpace(imagePath) ? SaveImage(bookUri.MakeRelativeUri(imagePath)) : Task.FromResult(default(TempFile));
     }
 
-    private Uri GetTocLink(HtmlDocument doc, Uri uri)
-    {
-        var relativeUri = doc.QuerySelector("div.r-fullstory-btns a[title~=оглавление]").Attributes["href"].Value.HtmlDecode();
-        if (!relativeUri.Contains("chapters"))
-        {
-            relativeUri = $"/chapters/{string.Join("-", GetId(uri).Split(".")[0].Split("-").Skip(1))}";
-        }
-
-        return uri.MakeRelativeUri(relativeUri.AsUri().AbsolutePath.Trim('/'));
-    }
-
-    private async Task<IEnumerable<UrlChapter>> GetToc(Uri tocUri)
-    {
-        var doc = await Config.Client.GetHtmlDocWithTriesAsync(tocUri);
-        Config.Logger.LogInformation("Получаю оглавление");
-        var result = new List<UrlChapter>();
-        var urls = new HashSet<Uri>();
-        var pages = 1;
-        for (var i = 1; i <= pages; i++)
-        {
-            if (i > 1) doc = await Config.Client.GetHtmlDocWithTriesAsync(tocUri.AppendSegment($"/page/{i}"));
-            foreach (var link in doc.QuerySelectorAll("div.pages a[href]"))
-            {
-                if (!Uri.TryCreate(tocUri, link.GetAttributeValue("href", string.Empty), out var next) ||
-                    next.Scheme != tocUri.Scheme || next.Authority != tocUri.Authority) continue;
-                var match = Regex.Match(next.AbsolutePath,
-                    "^" + Regex.Escape(tocUri.AbsolutePath.TrimEnd('/')) + @"/page/(?<page>\d+)/?$");
-                if (!match.Success || !int.TryParse(match.Groups["page"].Value, out var page)) continue;
-                if (page > 10000) throw new InvalidOperationException("Слишком много страниц оглавления Ranobes. Загрузка остановлена.");
-                pages = Math.Max(pages, page);
-            }
-
-            var chapters = doc
-                .QuerySelectorAll("#dle-content > .cat_block.cat_line a[title]")
-                .Select(a => new UrlChapter(new Uri(tocUri, a.Attributes["href"].Value), string.IsNullOrWhiteSpace(a.Attributes["title"].Value) ? "Без названия" : a.Attributes["title"].Value))
-                .ToList();
-
-            var newChapters = chapters.Where(chapter => urls.Add(chapter.Url)).ToList();
-            if (newChapters.Count == 0)
-                throw new InvalidOperationException($"Оглавление Ranobes на странице {i} пусто или повторяется. Неполная книга не будет сохранена.");
-            result.AddRange(newChapters);
-        }
-
-        Config.Logger.LogInformation($"Получено {result.Count} глав");
-
-        result.Reverse();
-        return SliceToc(result, c => c.Title);
-    }
 }

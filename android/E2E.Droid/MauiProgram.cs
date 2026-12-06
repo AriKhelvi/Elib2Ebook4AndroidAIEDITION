@@ -35,11 +35,23 @@ public static class MauiProgram
         builder.Services.AddSingleton<ISecureStorage>(SecureStorage.Default);
         builder.Services.AddSingleton<IPreferences>(Preferences.Default);
         builder.Services.AddSingleton<CredentialStore>();
-        builder.Services.AddSingleton<ILitnetAuthorizationBrowser, AndroidLitnetAuthorizationBrowser>();
+        builder.Services.AddSingleton<AndroidLitnetAuthorizationBrowser>();
+        builder.Services.AddSingleton<ILitnetAuthorizationBrowser>(services => services.GetRequiredService<AndroidLitnetAuthorizationBrowser>());
+        builder.Services.AddSingleton<IAccountAuthorizationBrowser>(services => services.GetRequiredService<AndroidLitnetAuthorizationBrowser>());
+        builder.Services.AddSingleton<AccountAuthService>();
+        builder.Services.AddSingleton<AccountExportService>();
+        builder.Services.AddSingleton<OwnerDiagnosticsService>();
+        builder.Services.AddSingleton<IJaomixChallengeBrowser, AndroidJaomixChallengeBrowser>();
+        builder.Services.AddSingleton<JaomixChallengeService>();
+        builder.Services.AddSingleton<MirrorStore>();
+        builder.Services.AddSingleton<MirrorProbeService>();
+        builder.Services.AddSingleton<BookEditionService>();
+        builder.Services.AddSingleton<BookSeriesService>();
         builder.Services.AddSingleton<LitnetAuthService>(services => new LitnetAuthService(
             services.GetRequiredService<ISecureStorage>(), services.GetRequiredService<IPreferences>(),
             services.GetRequiredService<ILitnetAuthorizationBrowser>(),
-            legacyCredentials: services.GetRequiredService<CredentialStore>()));
+            legacyCredentials: services.GetRequiredService<CredentialStore>(), accounts: services.GetRequiredService<CredentialStore>(),
+            ownerDiagnostics: services.GetRequiredService<OwnerDiagnosticsService>()));
         builder.Services.AddSingleton<ILitnetSessionProvider>(services => services.GetRequiredService<LitnetAuthService>());
         builder.Services.AddSingleton<ToastService>();
         builder.Services.AddSingleton<FormState>();
@@ -53,6 +65,7 @@ public static class MauiProgram
         var app = builder.Build();
         StartupLog.Write("Сервисы MAUI созданы");
         Services = app.Services;
+        _ = app.Services.GetRequiredService<MirrorStore>();
 
         // Ядро само принимает любой сертификат — на телефоне проверяем (см. CertificatePolicy).
         // «Не проверять сертификаты» в настройках читается при каждом соединении — перезапуск не нужен

@@ -1,17 +1,32 @@
 using System.Diagnostics;
 using System.Net;
 using Elib2Ebook.DomainServices.Extensions;
+using Elib2Ebook.DomainServices.Http;
 using Elib2Ebook.DomainServices.Misc;
 using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.DomainServices.Configs;
 
 /// <summary>Пауза перед каждым сетевым запросом, в том числе при перенаправлении.</summary>
-public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, HttpMessageHandler innerHandler)
+public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, HttpMessageHandler innerHandler,
+    RequestTimeoutSettings timeouts = null, TimeProvider timeProvider = null)
     : DelegatingHandler(innerHandler)
 {
     private long _diagnosticRequestId;
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private static readonly HttpRequestOptionsKey<Uri> ExternalImageOrigin = new("Elib2Ebook.ExternalImageOrigin");
+    private static readonly HttpRequestOptionsKey<ImageRequestBudget> OptionalImageTimeout = new("Elib2Ebook.OptionalImageTimeout");
+
+    internal static void SetOptionalImageTimeout(HttpRequestMessage request, ImageRequestBudget budget)
+        => request.Options.Set(OptionalImageTimeout, budget);
+
+    // Один бюджет на изображение, включая повторы и перенаправления. Очередь между
+    // запросами не учитывается, поэтому длинная пользовательская задержка не мешает загрузке.
+    internal sealed class ImageRequestBudget(TimeSpan timeout)
+    {
+        internal TimeSpan Remaining { get; private set; } = timeout;
+        internal void Spend(TimeSpan elapsed) => Remaining -= elapsed;
+    }
 
     // Список разрешений намеренно не зависит от названий токенов конкретного сайта.
     private static readonly HashSet<string> CrossOriginHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -38,9 +53,11 @@ public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, Htt
 
     private async Task<HttpResponseMessage> SendWithRedirectsAsync(HttpRequestMessage request, int redirects, CancellationToken cancellationToken)
     {
+        var report = OperationReport.Current;
+        var reportId = report?.StartRequest(request) ?? 0;
         var trace = logger?.IsEnabled(LogLevel.Debug) == true;
         var requestId = trace ? Interlocked.Increment(ref _diagnosticRequestId) : 0;
-        var started = trace ? Stopwatch.GetTimestamp() : 0;
+        var started = trace || report != null ? Stopwatch.GetTimestamp() : 0;
         var networkStarted = 0L;
         if (trace)
             logger.LogDebug("HTTP #{RequestId} начало: method={Method}; url={Url}; redirect={Redirect}; request_type={Type}; request_bytes={Bytes}",
@@ -49,19 +66,25 @@ public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, Htt
         HttpResponseMessage response;
         try
         {
+            var minimum = pacer.GetMinimumInterval(request.RequestUri);
             response = await pacer.SendAsync(() =>
             {
+                if (trace || report != null) networkStarted = Stopwatch.GetTimestamp();
                 if (trace)
                 {
-                    networkStarted = Stopwatch.GetTimestamp();
                     logger.LogDebug("HTTP #{RequestId} отправка: queue_ms={Milliseconds}", requestId,
                         (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 }
-                return base.SendAsync(request, cancellationToken);
-            }, cancellationToken);
+                return SendNetworkAsync(request, cancellationToken, report, reportId);
+            }, cancellationToken, request.RequestUri, interval =>
+            {
+                if (minimum > TimeSpan.Zero)
+                    logger?.LogDebug("HTTP #{RequestId} интервал сайта: эффективный={Seconds} с; минимум={MinimumSeconds} с", requestId, interval.TotalSeconds, minimum.TotalSeconds);
+            });
         }
         catch (Exception error)
         {
+            report?.RequestFailed(reportId, error, cancellationToken.IsCancellationRequested);
             if (trace)
                 logger.LogDebug("HTTP #{RequestId} ошибка: elapsed_ms={Elapsed}; network_ms={Network}; error={Error}; hresult={HResult}; cancelled={Cancelled}; status={Status}",
                     requestId, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
@@ -72,6 +95,9 @@ public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, Htt
         }
         try
         {
+            report?.RequestHeaders(reportId, response,
+                (long)Stopwatch.GetElapsedTime(started, networkStarted).TotalMilliseconds,
+                (long)Stopwatch.GetElapsedTime(networkStarted).TotalMilliseconds);
             if (trace)
             {
                 DownloadDiagnostics.Register(response, logger);
@@ -81,6 +107,7 @@ public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, Htt
                     (long)Stopwatch.GetElapsedTime(networkStarted).TotalMilliseconds, response.Version,
                     DownloadDiagnostics.MediaType(response.Content), response.Content?.Headers.ContentLength, DownloadDiagnostics.RetryAfter(response));
             }
+            pacer.ObserveResponse(request.RequestUri, response);
             if (!IsRedirect(response.StatusCode) || response.Headers.Location == null)
             {
                 if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
@@ -126,6 +153,8 @@ public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, Htt
                     Version = request.Version,
                     VersionPolicy = request.VersionPolicy
                 };
+                if (request.Options.TryGetValue(OptionalImageTimeout, out var imageTimeout))
+                    SetOptionalImageTimeout(next, imageTimeout);
                 if (preserveContent && request.Content != null)
                 {
                     // Собственная копия: Dispose перенаправленного запроса не закрывает тело caller.
@@ -151,11 +180,73 @@ public sealed class RequestPolicyHandler(RequestPacer pacer, ILogger logger, Htt
                 return await SendWithRedirectsAsync(next, redirects + 1, cancellationToken);
             }
         }
-        catch
+        catch (Exception error)
         {
+            report?.RequestFailed(reportId, error, cancellationToken.IsCancellationRequested);
             // Включает ошибку разбора Location и логгера до входа в using.
             response.Dispose();
             throw;
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendNetworkAsync(HttpRequestMessage request, CancellationToken cancellationToken,
+        OperationReport report, long reportId)
+    {
+        FullDiagnosticHandler.DeferErrorBodyPrefetch(request);
+        if (!request.Options.TryGetValue(OptionalImageTimeout, out var budget))
+            return await SendHeadersAsync(request, cancellationToken, report, reportId).ConfigureAwait(false);
+
+        // Пауза очереди уже прошла. Ограничиваем и ожидание заголовков, и чтение
+        // картинки: один зависший внешний хост не должен останавливать текстовую книгу.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (budget.Remaining <= TimeSpan.Zero)
+            throw new RequestPhaseTimeoutException(RequestTimeoutPhase.OptionalImage, TimeSpan.Zero, request.RequestUri);
+        using var deadline = new RequestDeadline(budget.Remaining, _time, cancellationToken);
+        var started = _time.GetTimestamp();
+        HttpResponseMessage response = null;
+        try
+        {
+            response = await SendHeadersAsync(request, deadline.Token, report, reportId).ConfigureAwait(false);
+            logger?.LogDebug("Картинка: получены заголовки; url={Url}; status={Status}; content_type={Type}; content_bytes={Bytes}; remaining_ms={Remaining}",
+                DownloadDiagnostics.SafeUri(request.RequestUri), (int)response.StatusCode,
+                DownloadDiagnostics.MediaType(response.Content), response.Content.Headers.ContentLength,
+                Math.Max(0, (long)(budget.Remaining - _time.GetElapsedTime(started)).TotalMilliseconds));
+            // Ошибки (особенно 429) и перенаправления обрабатываются сразу, без чтения тела.
+            // HttpClient обычно буферизует тело сам; здесь нужен тот же бюджет на его чтение.
+            if (response.IsSuccessStatusCode)
+                await response.Content.LoadIntoBufferAsync(deadline.Token);
+            return response;
+        }
+        catch (OperationCanceledException error) when (deadline.Expired && !cancellationToken.IsCancellationRequested)
+        {
+            response?.Dispose();
+            throw new RequestPhaseTimeoutException(RequestTimeoutPhase.OptionalImage, budget.Remaining, request.RequestUri, error);
+        }
+        catch
+        {
+            response?.Dispose();
+            throw;
+        }
+        finally { budget.Spend(_time.GetElapsedTime(started)); }
+    }
+
+    private async Task<HttpResponseMessage> SendHeadersAsync(HttpRequestMessage request, CancellationToken ct,
+        OperationReport report, long reportId)
+    {
+        if (timeouts == null) return await base.SendAsync(request, ct).ConfigureAwait(false);
+        // Таймер появляется только после pacer. Транспорт прежний: DNS/TCP/TLS и
+        // получение заголовков составляют один честно обозначенный этап.
+        using var deadline = new RequestDeadline(timeouts.HeadersTimeout, _time, ct);
+        try
+        {
+            var response = await base.SendAsync(request, deadline.Token).ConfigureAwait(false);
+            response.Content = new ResponseIdleTimeoutContent(response.Content, timeouts.ReadIdleTimeout,
+                _time, request.RequestUri, report, reportId);
+            return response;
+        }
+        catch (OperationCanceledException error) when (deadline.Expired && !ct.IsCancellationRequested)
+        {
+            throw new RequestPhaseTimeoutException(RequestTimeoutPhase.ConnectionAndHeaders, timeouts.HeadersTimeout, request.RequestUri, error);
         }
     }
 

@@ -1,10 +1,58 @@
 using E2E.Droid.Services;
 using Microsoft.Extensions.Logging;
+using Elib2Ebook.DomainServices.Misc;
 
 namespace ServiceTests;
 
 public class CallbackLoggerTests
 {
+    [Fact]
+    public void PrivateTraceKeepsFullExceptionAndSecretsButPublicOutputsRemainRedacted()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "e2e-private-logger-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var normal = new List<string>();
+            var warnings = new List<string>();
+            var debug = new List<string>();
+            using (var trace = new FullDiagnosticTrace(directory))
+            {
+                var logger = new CallbackLogger(normal.Add, warnings.Add, debug.Add, fullTrace: trace);
+                logger.LogWarning(new InvalidOperationException("password=private-exception-value"),
+                    "{Dump}", "Authorization: Bearer private-auth-value\n continuation-secret");
+                logger.LogDebug("{Dump}", "token=private-debug-value");
+            }
+            var privateText = string.Join("\n", Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Select(File.ReadAllText));
+            Assert.Contains("private-auth-value", privateText);
+            Assert.Contains("private-debug-value", privateText);
+            Assert.Contains("private-exception-value", privateText);
+            Assert.Contains(nameof(InvalidOperationException), privateText);
+            var publicText = string.Join("\n", normal.Concat(warnings).Concat(debug));
+            Assert.DoesNotContain("private-", publicText);
+            Assert.DoesNotContain("continuation-secret", publicText);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public void PrivateTraceEnablesDebugWithoutSendingItToPublicLog()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "e2e-private-debug-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var normal = new List<string>();
+            using (var trace = new FullDiagnosticTrace(directory))
+            {
+                var logger = new CallbackLogger(normal.Add, fullTrace: trace);
+                Assert.True(logger.IsEnabled(LogLevel.Trace));
+                logger.LogTrace("token=private-trace-only");
+            }
+            Assert.Empty(normal);
+            Assert.Contains("private-trace-only", string.Join("\n", Directory.GetFiles(directory, "*", SearchOption.AllDirectories).Select(File.ReadAllText)));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
     [Fact]
     public void NormalLogDoesNotFormatOrWriteDebugMessages()
     {

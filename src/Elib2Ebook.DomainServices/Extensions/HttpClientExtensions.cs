@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Authentication;
 using System.Text;
 using System.Text.Json;
 using Elib2Ebook.DomainServices.Misc;
@@ -14,6 +15,30 @@ public static class HttpClientExtensions
     private static TimeSpan GetTimeout(TimeSpan errorTimeout)
     {
         return errorTimeout == TimeSpan.Zero ? DefaultTimeout : errorTimeout;
+    }
+
+    private static bool IsTlsAuthenticationFailure(Exception error)
+    {
+        // Несовпадение имени/цепочки сертификата не исправится повтором того же
+        // запроса. Проверяем тип, а не локализованный текст; обычные I/O-сбои остаются повторяемыми.
+        for (var current = error; current != null; current = current.InnerException)
+            if (current is AuthenticationException) return true;
+        return false;
+    }
+
+    private static TimeSpan? GetRetryDelay(HttpClient client, HttpResponseMessage response, TimeSpan errorTimeout)
+    {
+        var delay = GetTimeout(errorTimeout);
+        if (response.StatusCode != HttpStatusCode.ServiceUnavailable) return delay;
+        var retry = response.Headers.RetryAfter;
+        var requested = retry?.Delta ?? (retry?.Date is { } date
+            ? date - (response.Headers.Date ?? DateTimeOffset.UtcNow) : TimeSpan.Zero);
+        // Не сокращаем требование сервера. Долгое ожидание означает прекращение автоматических
+        // повторов, а не повтор раньше срока; старые Get/Post-вызовы не имеют токена отмены паузы.
+        var maximum = TimeSpan.FromSeconds(30);
+        if (client.Timeout != Timeout.InfiniteTimeSpan && client.Timeout < maximum) maximum = client.Timeout;
+        if (requested > maximum) return null;
+        return requested > delay ? requested : delay;
     }
 
     public static async Task<HttpResponseMessage> GetWithTriesAsync(this HttpClient client, Uri url, TimeSpan errorTimeout = default)
@@ -37,9 +62,11 @@ public static class HttpClientExtensions
                         return response;
                     }
 
+                    var delay = GetRetryDelay(client, response, errorTimeout);
+                    if (delay == null) return response;
                     response.Dispose();
-                    DownloadDiagnostics.Retry(client, HttpMethod.Get, url, i + 2, MAX_TRY_COUNT, GetTimeout(errorTimeout), response.StatusCode);
-                    await Task.Delay(GetTimeout(errorTimeout));
+                    DownloadDiagnostics.Retry(client, HttpMethod.Get, url, i + 2, MAX_TRY_COUNT, delay.Value, response.StatusCode);
+                    await Task.Delay(delay.Value);
                     continue;
                 }
 
@@ -48,6 +75,7 @@ public static class HttpClientExtensions
             catch (OperationCanceledException) { throw; }
             catch (ObjectDisposedException) { throw; }
             catch (HttpRequestException ex) when (ex.StatusCode.HasValue && (int)ex.StatusCode.Value is >= 400 and < 500) { throw; }
+            catch (Exception ex) when (IsTlsAuthenticationFailure(ex)) { throw; }
             catch (Exception ex)
             {
                 lastEx = ex;
@@ -65,17 +93,20 @@ public static class HttpClientExtensions
         return null;
     }
 
-    public static async Task<HttpResponseMessage> SendWithTriesAsync(this HttpClient client, Func<HttpRequestMessage> message, TimeSpan errorTimeout = default)
+    public static async Task<HttpResponseMessage> SendWithTriesAsync(this HttpClient client, Func<HttpRequestMessage> message,
+        TimeSpan errorTimeout = default, CancellationToken cancellationToken = default,
+        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead)
     {
         Exception lastEx = null;
 
         for (var i = 0; i < MAX_TRY_COUNT; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             HttpRequestMessage attempted = null;
             try
             {
                 attempted = message();
-                var response = await client.SendAsync(attempted);
+                var response = await client.SendAsync(attempted, completionOption, cancellationToken);
 
                 // Повтор не исправляет отсутствие доступа и усугубляет ограничение частоты.
                 if ((int)response.StatusCode is >= 400 and < 500)
@@ -88,9 +119,11 @@ public static class HttpClientExtensions
                         return response;
                     }
 
+                    var delay = GetRetryDelay(client, response, errorTimeout);
+                    if (delay == null) return response;
                     response.Dispose();
-                    DownloadDiagnostics.Retry(client, attempted.Method, attempted.RequestUri, i + 2, MAX_TRY_COUNT, GetTimeout(errorTimeout), response.StatusCode);
-                    await Task.Delay(GetTimeout(errorTimeout));
+                    DownloadDiagnostics.Retry(client, attempted.Method, attempted.RequestUri, i + 2, MAX_TRY_COUNT, delay.Value, response.StatusCode);
+                    await Task.Delay(delay.Value, cancellationToken);
                     continue;
                 }
 
@@ -99,12 +132,14 @@ public static class HttpClientExtensions
             catch (OperationCanceledException) { throw; }
             catch (ObjectDisposedException) { throw; }
             catch (HttpRequestException ex) when (ex.StatusCode.HasValue && (int)ex.StatusCode.Value is >= 400 and < 500) { throw; }
+            catch (Exception ex) when (IsTlsAuthenticationFailure(ex)) { throw; }
             catch (Exception ex)
             {
                 lastEx = ex;
                 if (i < MAX_TRY_COUNT - 1)
                     DownloadDiagnostics.Retry(client, attempted?.Method, attempted?.RequestUri, i + 2, MAX_TRY_COUNT, GetTimeout(errorTimeout), exception: ex);
-                await Task.Delay(GetTimeout(errorTimeout));
+                if (i < MAX_TRY_COUNT - 1)
+                    await Task.Delay(GetTimeout(errorTimeout), cancellationToken);
             }
         }
 
@@ -137,9 +172,11 @@ public static class HttpClientExtensions
                         return response;
                     }
 
+                    var delay = GetRetryDelay(client, response, errorTimeout);
+                    if (delay == null) return response;
                     response.Dispose();
-                    DownloadDiagnostics.Retry(client, HttpMethod.Post, url, i + 2, MAX_TRY_COUNT, GetTimeout(errorTimeout), response.StatusCode);
-                    await Task.Delay(GetTimeout(errorTimeout));
+                    DownloadDiagnostics.Retry(client, HttpMethod.Post, url, i + 2, MAX_TRY_COUNT, delay.Value, response.StatusCode);
+                    await Task.Delay(delay.Value);
                     continue;
                 }
 
@@ -148,6 +185,7 @@ public static class HttpClientExtensions
             catch (OperationCanceledException) { throw; }
             catch (ObjectDisposedException) { throw; }
             catch (HttpRequestException ex) when (ex.StatusCode.HasValue && (int)ex.StatusCode.Value is >= 400 and < 500) { throw; }
+            catch (Exception ex) when (IsTlsAuthenticationFailure(ex)) { throw; }
             catch (Exception ex)
             {
                 lastEx = ex;

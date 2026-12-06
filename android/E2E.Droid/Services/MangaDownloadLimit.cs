@@ -9,6 +9,7 @@ public static class MangaDownloadLimit
 
     public static void Apply(BookGetterConfig config, Uri url)
     {
+        url = SiteMirrorRegistry.Shared.Canonicalize(url);
         var host = url.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? url.Host[4..] : url.Host;
         // Acomics выбирает страницы одного выпуска, а не главы манги.
         config.ValidateSelectedChapterCount = FormatSupport.IsComic(url.AbsoluteUri) &&

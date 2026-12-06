@@ -1,4 +1,5 @@
 using System.Net;
+using Elib2Ebook.DomainServices.Configs;
 using E2E.Droid.Services;
 
 namespace ServiceTests;
@@ -26,6 +27,7 @@ public sealed class SiteRateLimitScopeTests
     [InlineData(401)]
     [InlineData(403)]
     [InlineData(404)]
+    [InlineData(418)]
     [InlineData(500)]
     public void OtherFailuresDoNotBlockLaterBooks(int status)
     {
@@ -52,5 +54,17 @@ public sealed class SiteRateLimitScopeTests
         Assert.True(scope.Record($"https://{first}/ru/manga/206--one-piece", 429));
         Assert.True(scope.TryGetReason($"https://{second}/ru/manga/206--one-piece", out _));
         Assert.False(scope.TryGetReason("https://v2.slashlib.me/ru/23435--secret-alliance", out _));
+    }
+
+    [Fact]
+    public void BoovellRestrictionPreserves418AndDoesNotInvent429()
+    {
+        var scope = new SiteRateLimitScope();
+        var error = new SiteRequestLimitException("boovell.ru", (HttpStatusCode)418, TimeSpan.FromMinutes(30));
+        Assert.True(scope.Record("https://boovell.ru/story/a", new InvalidOperationException("обёртка", error)));
+        Assert.True(scope.TryGetReason("https://www.boovell.ru/story/b", out var reason));
+        Assert.Contains("HTTP 418", reason);
+        Assert.DoesNotContain("429", reason);
+        Assert.False(scope.TryGetReason("https://other.example/story/a", out _));
     }
 }

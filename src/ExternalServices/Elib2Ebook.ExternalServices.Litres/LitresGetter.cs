@@ -19,7 +19,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.Litres;
 
-public class LitresGetter(BookGetterConfig config) : GetterBase(config)
+public partial class LitresGetter(BookGetterConfig config) : GetterBase(config), IBookEditionProvider, IBookSeriesProvider
 {
     private const string SECRET_KEY = "AsAAfdV000-1kksn6591x:[}A{}<><DO#Brn`BnB6E`^s\"ivP:RY'4|v\"h/r^]";
     private const string APP = "13";
@@ -84,6 +84,24 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
         _authData = null;
         _me = null;
         Config.CancellationToken.ThrowIfCancellationRequested();
+        if (Config.Options.SiteSession is { } browserSession)
+        {
+            if (!browserSession.Matches("litres", SystemUrl))
+                throw new InvalidOperationException("Сохранённый сеанс предназначен для другого сайта.");
+            SetSession(browserSession.AccessToken);
+            try
+            {
+                _me = await ReadCurrentUser(allowExpiredSession: false);
+                if (_me.Id <= 0)
+                    throw new InvalidOperationException("Сеанс Литрес истёк. Войдите в выбранный аккаунт на сайте заново.");
+                _authData = new LitresAuthResponseData { Sid = browserSession.AccessToken };
+            }
+            finally
+            {
+                if (_authData == null) Config.Client.DefaultRequestHeaders.Remove("Session-Id");
+            }
+            return;
+        }
         if (!Config.HasCredentials)
         {
             Config.Logger.LogDebug("Литрес: анонимный режим, доступен официальный отрывок без сессии.");
@@ -274,6 +292,8 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
         var bookId = GetBookId(url);
 
         var art = await GetResponse<LitresArt>($"https://api.litres.ru/foundation/api/arts/{bookId}".AsUri());
+        if (art.ArtType == LitresArtTypeEnum.Audio && !Config.Options.AllowAudioDownload && !Config.Options.NoChapters)
+            throw new AudioDownloadNotAllowedException();
 
         var book = new Book(SystemUrl.MakeRelativeUri(bookId))
         {
@@ -282,8 +302,19 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
             Author = await GetAuthor(art),
             CoAuthors = await GetCoAuthors(art),
             Annotation = art.Annotation,
+            Lang = art.Language,
             Seria = GetSeria(art)
         };
+
+        if (art.ArtType == LitresArtTypeEnum.Audio)
+        {
+            book.ContentKind = BookContentKind.Audio;
+            book.Narrators = (art.Persons ?? []).Where(person => person?.Role == "reader" && !string.IsNullOrWhiteSpace(person.FullName))
+                .Select(person => person.FullName).ToArray();
+            book.AudioDurationSeconds = AudioFiles.ValidDuration(art.AdditionalInfo?.PagesOrSeconds);
+            if (!Config.Options.NoChapters) book.AudioTracks = await GetAudioTracks(art);
+            return book;
+        }
 
         await FillAdditional(book, art);
         // Связанные издания не должны подменять основной текст, даже если у них тоже есть FB3.
@@ -338,6 +369,11 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
 
     private async Task FillAdditional(Book book, LitresArt art)
     {
+        if (art.ArtType == LitresArtTypeEnum.Audio && _authData != null && Config.Options.HasAdditionalType(AdditionalTypeEnum.Audio))
+        {
+            book.AdditionalFiles.Add(AdditionalTypeEnum.Audio, (await GetAudioTracks(art)).Select(track => track.File));
+            return;
+        }
         if (_authData == null && art.ArtType == LitresArtTypeEnum.Audio)
         {
             Config.Logger.LogWarning("Литрес: аудиокнига {Id} пропущена: для загрузки нужен вход; анонимный аудиоотрывок загрузчиком не поддерживается.", art.Id);
@@ -379,6 +415,43 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
             {
                 book.AdditionalFiles.Add(AdditionalTypeEnum.Books, await CreateTempFile(fileResponse, art.Id));
             }
+        }
+    }
+
+    private async Task<List<AudioTrack>> GetAudioTracks(LitresArt art)
+    {
+        if (_authData == null)
+            throw new InvalidOperationException("Для загрузки аудиокниги ЛитРес войдите в аккаунт с доступом к ней. Анонимный аудиофрагмент пока не поддерживается.");
+        var groups = await GetResponse<LitresFiles[]>($"https://api.litres.ru/foundation/api/arts/{art.Id}/files/grouped".AsUri());
+        if (groups == null || groups.Any(group => group?.Files == null))
+            throw new InvalidOperationException("ЛитРес вернул неполный список аудиофайлов. Архив не будет сохранён.");
+        // API может повторять файл в нескольких группах доступности. Порядок внутри списка сохраняем.
+        var files = groups.SelectMany(group => group.Files)
+            .Where(file => file != null && (string.IsNullOrWhiteSpace(file.Extension) || file.Extension.TrimStart('.').Equals("mp3", StringComparison.OrdinalIgnoreCase)))
+            .DistinctBy(file => file.Id).ToArray();
+        if (files.Length == 0 || files.Any(file => file.Id <= 0) || groups.SelectMany(group => group.Files).Any(file => file == null))
+            throw new InvalidOperationException("ЛитРес не вернул полный список MP3-треков. Проверьте доступ к аудиокниге.");
+        var tracks = new List<AudioTrack>();
+        try
+        {
+            for (var i = 0; i < files.Length; i++)
+            {
+                Config.CancellationToken.ThrowIfCancellationRequested();
+                Config.Logger.LogInformation("Загружаю аудиотрек {Number}/{Total}", i + 1, files.Length);
+                using var response = await GetFileResponse(art, files[i]);
+                if (response == null)
+                    throw new InvalidOperationException($"ЛитРес не предоставил аудиотрек {i + 1} из {files.Length}. Проверьте доступ; неполный архив не будет сохранён.");
+                var file = await AudioFiles.SaveAsync(response, Config.TempFolder.Path,
+                    $"audio-{Guid.NewGuid():N}.mp3", Config.CancellationToken, Config.Client.Timeout);
+                tracks.Add(new AudioTrack(i + 1, $"Часть {i + 1}", file));
+                Config.Logger.LogInformation("Аудиотрек {Number}/{Total} загружен", i + 1, files.Length);
+            }
+            return tracks;
+        }
+        catch
+        {
+            foreach (var track in tracks) track.File.Dispose();
+            throw;
         }
     }
 
@@ -462,6 +535,12 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
             return result;
         }
 
+        // FB3 сохраняет заголовки недоступных глав, заменяя их текст явным <clipped/>.
+        // Это штатный ознакомительный фрагмент, а не потеря текста при скачивании.
+        // Маркер возможен и в ответе маршрута полной книги: всегда предупреждаем о сокращении.
+        if (book.Content.QuerySelector("clipped") != null)
+            Config.Logger.LogWarning("ЛитРес: файл FB3 содержит отметки сокращения текста. Будет сохранён ознакомительный фрагмент; это не полная книга.");
+        var clippedPlaceholders = 0;
         foreach (var section in book.Content.QuerySelectorAll("section"))
         {
             Config.CancellationToken.ThrowIfCancellationRequested();
@@ -475,12 +554,25 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
                 Title = (section.GetTextBySelector("title") ?? title).ReplaceNewLine()
             };
 
+            var explicitlyClipped = section.QuerySelector("clipped") != null;
             section.RemoveNodes("title, note, clipped");
             chapter.Images = await GetImages(section, book);
-            chapter.Content = section.InnerHtml;
+            var empty = !chapter.Images.Any() && string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(section.InnerText));
+            // Пустые <p/> и неразрывные пробелы не должны обходить проверку полноты.
+            chapter.Content = empty ? string.Empty : section.InnerHtml;
+            if (explicitlyClipped && empty)
+            {
+                clippedPlaceholders++;
+                continue;
+            }
+            // Частично доступную главу сохраняем. Пустую главу без <clipped/> оставляем
+            // общей проверке полноты, чтобы настоящий сбой по-прежнему останавливал загрузку.
             result.Add(chapter);
         }
 
+        if (clippedPlaceholders > 0)
+            Config.Logger.LogDebug("ЛитРес: исключено пустых глав с отметкой clipped={Clipped}; доступных глав={Available}",
+                clippedPlaceholders, result.Count);
         return result;
     }
 
@@ -542,7 +634,9 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
                 foreach (var path in paths)
                 {
                     var uri = GetFullUri(art, path, file, host);
-                    var response = await Config.Client.GetAsync(uri, Config.CancellationToken);
+                    var response = await Config.Client.GetAsync(uri,
+                        art.ArtType == LitresArtTypeEnum.Audio ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead,
+                        Config.CancellationToken);
                     // Сбой сервера или ограничение частоты не доказывают отсутствие покупки.
                     // Не продолжаем перебор и не подменяем полную книгу ознакомительным отрывком.
                     if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout ||
@@ -550,7 +644,7 @@ public class LitresGetter(BookGetterConfig config) : GetterBase(config)
                     {
                         using (response) response.EnsureDownloadSuccess();
                     }
-                    if (response.StatusCode == HttpStatusCode.OK && response.Headers.AcceptRanges.Count != 0)
+                    if (response.StatusCode == HttpStatusCode.OK && (art.ArtType == LitresArtTypeEnum.Audio || response.Headers.AcceptRanges.Count != 0))
                     {
                         Config.Logger.LogInformation(LogText.Clean($"Дополнительный файл доступен по ссылке {uri}"));
                         return response;

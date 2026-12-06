@@ -38,6 +38,12 @@ public sealed class AndroidPlatformServices : IPlatformServices
 
     public bool SupportsDynamicColor => DynamicColors.IsSupported;
 
+    public NetworkSnapshot DescribeNetwork() => AndroidNetworkDiagnostics.Read(Context);
+
+    public string DescribePrivateNetwork() => AndroidNetworkDiagnostics.ReadPrivate(Context);
+
+    public IDisposable ObserveNetwork(Action changed) => AndroidNetworkDiagnostics.Observe(Context, changed);
+
     public bool IsBackgroundWorkRunning => DownloadService.IsRunning;
 
     public bool IsIgnoringBatteryOptimizations

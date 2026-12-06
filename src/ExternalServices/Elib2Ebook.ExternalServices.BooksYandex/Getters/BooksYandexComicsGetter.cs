@@ -18,7 +18,7 @@ public class BooksYandexComicsGetter(BookGetterConfig config) : BooksYandexGette
             return [];
         }
 
-        var metadata = await Config.Client.GetFromJsonAsync<BooksYandexComicMetadata>($"https://api.bookmate.ru/api/v5/comicbooks/{response.Comicbook.UUID}/metadata.json");
+        var metadata = await ApiJsonAsync<BooksYandexComicMetadata>($"/api/v5/comicbooks/{response.Comicbook.UUID}/metadata.json");
 
         var sb = new StringBuilder();
 

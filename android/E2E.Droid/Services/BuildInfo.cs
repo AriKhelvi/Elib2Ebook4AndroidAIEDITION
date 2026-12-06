@@ -4,6 +4,7 @@
 // [AI-EDITION] Сгенерировано ИИ (Claude, Anthropic) под присмотром человека. Стабильность не гарантируется — см. android/README.md.
 // ============================================================================
 
+using System.Globalization;
 using System.Reflection;
 
 namespace E2E.Droid.Services;
@@ -30,6 +31,10 @@ public static class BuildInfo
 
     /// <summary>Коммит форка, из которого собрано приложение.</summary>
     public static string Commit => Get("BuildCommit") ?? "?";
+
+    /// <summary>Единое имя экспортируемого журнала: версия приложения и местное время сохранения.</summary>
+    public static string LogFileName(string version, string extension = ".txt")
+        => $"E2E4A-{version ?? "unknown"}-{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}{extension}";
 
     /// <summary>Альфа — тестовый релиз по тегу vX.Y.Z-alpha.&lt;агент&gt;.&lt;N&gt;.</summary>
     public static bool IsAlpha(string version) => version?.Contains("-alpha.", StringComparison.Ordinal) == true;

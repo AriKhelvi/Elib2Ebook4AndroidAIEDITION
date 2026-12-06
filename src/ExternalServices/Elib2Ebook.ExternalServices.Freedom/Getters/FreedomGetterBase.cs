@@ -6,6 +6,7 @@ using Elib2Ebook.DomainServices.Getters;
 using HtmlAgilityPack;
 using HtmlAgilityPack.CssSelectors.NetCore;
 using Microsoft.Extensions.Logging;
+using System.Text.RegularExpressions;
 
 namespace Elib2Ebook.ExternalServices.Freedom.Getters;
 
@@ -65,15 +66,15 @@ public abstract class FreedomGetterBase(BookGetterConfig config) : GetterBase(co
             return result;
         }
 
-        foreach (var urlChapter in GetToc(doc, uri))
+        var chapters = GetToc(doc, uri).ToList();
+        // Проверяем уже выбранный диапазон целиком до загрузки: платная ссылка
+        // не должна незаметно исчезнуть, превращая неполную книгу в успешную.
+        if (chapters.Any(chapter => chapter.Url.AbsolutePath.TrimEnd('/') == "/podpiska"))
+            throw new InvalidOperationException($"{uri.Host}: в выбранном диапазоне есть главы, требующие подписки. " +
+                "Войдите в аккаунт с доступом или выберите доступный диапазон глав. Неполная книга не сохранена.");
+
+        foreach (var urlChapter in chapters)
         {
-            // Платные пункты остаются в полном оглавлении до SliceToc: иначе
-            // запрошенные позиции сдвинутся. Страница подписки не является главой.
-            if (urlChapter.Url.AbsolutePath.TrimEnd('/') == "/podpiska")
-            {
-                Config.Logger.LogWarning($"Глава {urlChapter.Title.CoverQuotes()} требует подписки и не включена в книгу");
-                continue;
-            }
             var chapter = new Chapter
             {
                 Title = urlChapter.Title
@@ -82,8 +83,8 @@ public abstract class FreedomGetterBase(BookGetterConfig config) : GetterBase(co
             Config.Logger.LogInformation($"Загружаю главу {urlChapter.Title.CoverQuotes()}");
 
             var chapterDoc = await GetChapter(urlChapter.Url);
-            if (chapterDoc == null) continue;
             chapter.Images = await GetImages(chapterDoc, urlChapter.Url);
+            EnsureChapterContent(chapterDoc, urlChapter.Url);
             chapter.Content = chapterDoc.DocumentNode.InnerHtml;
 
             result.Add(chapter);
@@ -100,13 +101,30 @@ public abstract class FreedomGetterBase(BookGetterConfig config) : GetterBase(co
         var doc = await Config.Client.GetHtmlDocWithTriesAsync(url);
         var content = doc.QuerySelector("div.entry-content") ?? doc.QuerySelector("div.chapter-content")
             ?? throw new InvalidOperationException($"{url.Host}: не найден текст главы ({url}); возможно ограничение доступа или изменение разметки.");
-        var notice = content.QuerySelector("div.single-notice");
-        if (notice?.GetText() == "Для чтения купите главу.")
+        foreach (var notice in content.QuerySelectorAll("div.single-notice, a[href] .nav-subtitle"))
         {
-            Config.Logger.LogWarning($"Глава {url} требует покупки и не включена в книгу");
-            return null;
+            var text = Regex.Replace(notice.GetText(), @"\s+", " ").Trim();
+            if (text.Contains("Для полного прочтения главы", StringComparison.OrdinalIgnoreCase)
+                && text.Contains("авторизуйтесь", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"{url.Host}: сайт выдал только часть главы и требует входа. " +
+                    "Войдите через браузер во вкладке «Сайты», нажмите «Перехватить токен» и повторите загрузку. Неполная книга не сохранена.");
+            if (text.Contains("Для чтения купите главу", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"{url.Host}: выбранная глава требует покупки. " +
+                    "Проверьте доступ выбранного аккаунта или уменьшите диапазон глав. Неполная книга не сохранена.");
         }
-        return content.InnerHtml.AsHtmlDoc().RemoveNodes("div[class*=adv]");
+        var chapter = content.InnerHtml.AsHtmlDoc().RemoveNodes("div[class*=adv], script, style, template, head");
+        EnsureChapterContent(chapter, url);
+        return chapter;
+    }
+
+    private static void EnsureChapterContent(HtmlDocument chapter, Uri url)
+    {
+        // Как при импорте EPUB: изобразительная глава допустима, пустая разметка — нет.
+        // Повторная проверка после GetImages учитывает удалённые или недоступные картинки.
+        if (string.IsNullOrWhiteSpace(chapter.DocumentNode.GetText())
+            && chapter.QuerySelector("img, image, svg, math, video, audio, object") == null)
+            throw new InvalidOperationException($"{url.Host}: сайт вернул пустую главу. Проверьте доступ к выбранным главам " +
+                "или уменьшите диапазон. Неполная книга не сохранена.");
     }
 
     private static Author GetAuthor()

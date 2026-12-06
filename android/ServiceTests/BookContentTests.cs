@@ -28,7 +28,8 @@ public sealed class BookContentTests
             Chapters = [new Chapter { Title = "Начало", Content = "Текст" }, new Chapter { Title = "Продолжение" }]
         };
         var warnings = new List<string>();
-        BookPipeline.CheckDownloadedContent(book, new CallbackLogger(_ => { }, warnings.Add));
+        Assert.Throws<Elib2Ebook.DomainServices.Misc.IncompleteBookException>(() =>
+            BookPipeline.CheckDownloadedContent(book, new CallbackLogger(_ => { }, warnings.Add)));
         Assert.Single(warnings);
         Assert.Contains("Продолжение", warnings[0]);
     }

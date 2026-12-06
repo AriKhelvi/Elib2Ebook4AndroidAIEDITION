@@ -28,6 +28,10 @@ public class Options
     [System.Text.Json.Serialization.JsonIgnore]
     public Func<string, CancellationToken, Task<BrowserAuthSession>> LitnetSessionProvider { get; set; }
 
+    /// <summary>Снимок выбранного браузерного входа; не включать токен в журналы/настройки.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public SiteAuthSession SiteSession { get; set; }
+
     [Option("proxy", Required = false, HelpText = "Прокси в формате <host>:<port>")]
     public string Proxy { get; set; }
 
@@ -43,6 +47,14 @@ public class Options
     [Option('t', "timeout", Required = false, HelpText = "Timeout для запросов в секундах", Default = 120)]
     public int Timeout { get; set; }
 
+    /// <summary>Соединение и ожидание заголовков; null сохраняет старый Timeout.</summary>
+    [Option("headers-timeout", HelpText = "Соединение и заголовки, секунд")]
+    public double? HeadersTimeoutSeconds { get; set; }
+
+    /// <summary>Максимальный простой между чтениями тела, а не длительность всей загрузки.</summary>
+    [Option("read-idle-timeout", HelpText = "Простой чтения ответа, секунд")]
+    public double? ReadIdleTimeoutSeconds { get; set; }
+
     [Option('d', "delay", Required = false, HelpText = "Задержка между запросами в секундах", Default = 0)]
     public int Delay { get; set; }
 
@@ -55,6 +67,10 @@ public class Options
     [Option("no-image", Required = false, HelpText = "Не загружать картинки")]
     public bool NoImage { get; set; }
 
+    /// <summary>Для отдельного поста Boosty: собрать также связанные посты того же автора.</summary>
+    [Option("boosty-follow-post-links", HelpText = "Рекурсивно собрать ссылки на посты того же автора Boosty")]
+    public bool BoostyFollowPostLinks { get; set; }
+
     [Option("start", Required = false, HelpText = "Стартовый номер главы")]
     public int? Start { get; set; }
 
@@ -66,6 +82,10 @@ public class Options
 
     [Option("end-name", Required = false, HelpText = "Конечное название главы")]
     public string EndName { get; set; }
+
+    /// <summary>Заполняется загрузчиком при выборе диапазона; в настройки и секретные данные не входит.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ChapterSelection SelectedChapterRange { get; set; }
 
     [Option("temp", Required = false, HelpText = "Папка для временного хранения картинок")]
     public string TempPath { get; set; }
@@ -81,6 +101,9 @@ public class Options
 
     [Option("no-chapters", Required = false, HelpText = "Не загружать главы", Default = false)]
     public bool NoChapters { get; set; }
+
+    /// <summary>Диагностическая проба текстовых глав не должна незаметно скачивать аудиокнигу целиком.</summary>
+    public bool AllowAudioDownload { get; set; } = true;
 
     [Option("additional", Required = false, HelpText = "Сохранить дополнительные файлы", Default = false)]
     public bool Additional { get; set; }

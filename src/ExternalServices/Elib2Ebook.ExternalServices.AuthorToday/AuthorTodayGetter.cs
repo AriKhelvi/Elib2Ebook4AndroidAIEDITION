@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
@@ -13,7 +14,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.AuthorToday;
 
-public class AuthorTodayGetter(BookGetterConfig config) : GetterBase(config)
+public partial class AuthorTodayGetter(BookGetterConfig config) : GetterBase(config), IBookSeriesProvider
 {
     protected override Uri SystemUrl => new("https://author.today/");
 
@@ -53,7 +54,14 @@ public class AuthorTodayGetter(BookGetterConfig config) : GetterBase(config)
         Config.Client.DefaultRequestHeaders.Add("X-AT-Client", "android_1.8.013-GMS");
         Config.Client.DefaultRequestHeaders.Add("X-AT-Certificate", hashedCert);
 
-        var response = await Config.Client.GetAsync(_apiUrl);
+        // Браузерные секреты привязаны к доменам: IP-обход не должен подменять их origin.
+        if (BrowserSiteSession.FromSiteAuthSession(Config.Options.SiteSession) != null)
+        {
+            _bypass = false;
+            return;
+        }
+
+        using var response = await Config.Client.GetAsync(_apiUrl);
         _bypass = response.StatusCode != HttpStatusCode.OK;
         Config.Logger.LogInformation(
             _bypass ?
@@ -61,6 +69,44 @@ public class AuthorTodayGetter(BookGetterConfig config) : GetterBase(config)
                 $"Сайт {_apiUrl} доступен. Работаю через него");
 
         Config.Client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "guest");
+    }
+
+    public override async Task AuthorizeBrowserSession()
+    {
+        _bypass = false;
+        UserId = string.Empty;
+        var session = BrowserSiteSession.FromSiteAuthSession(Config.Options.SiteSession)
+            ?? throw new InvalidOperationException("Не найден браузерный сеанс Author.Today.");
+        var authorization = session.Scopes.FirstOrDefault(scope => scope.Origin == _apiUrl.GetLeftPart(UriPartial.Authority))?
+            .Headers.FirstOrDefault(header => header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)).Value;
+        if (string.IsNullOrWhiteSpace(authorization))
+        {
+            // Тот же обмен, что AjaxUtils.getBearerToken на сайте; пароль повторно не вводится.
+            using var request = new HttpRequestMessage(HttpMethod.Get, SystemUrl.MakeRelativeUri("/account/bearer-token"));
+            request.Headers.Add("X-Requested-With", "XMLHttpRequest");
+            request.Headers.Referrer = SystemUrl;
+            using var response = await Config.Client.SendAsync(request, Config.CancellationToken);
+            response.EnsureDownloadSuccess();
+            try
+            {
+                using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(Config.CancellationToken), cancellationToken: Config.CancellationToken);
+                if (document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("token", out var token) && token.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(token.GetString()) && token.GetString() != "guest")
+                    authorization = "Bearer " + token.GetString();
+            }
+            catch (JsonException) { /* Страница входа вместо токена не является успешной авторизацией. */ }
+        }
+        if (!AuthenticationHeaderValue.TryParse(authorization, out var bearer) ||
+            !bearer.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(bearer.Parameter) ||
+            bearer.Parameter.Any(char.IsWhiteSpace) || bearer.Parameter.Equals("guest", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Author.Today не подтвердил вход. Откройте сайт, войдите и перехватите сеанс заново.");
+        Config.SetBrowserApiHeader(SystemUrl, _apiUrl, "Authorization", "Bearer " + bearer.Parameter);
+        using var profile = await Config.Client.GetAsync(_apiUrl.MakeRelativeUri("/v1/account/current-user"), Config.CancellationToken);
+        profile.EnsureDownloadSuccess();
+        var user = await profile.Content.ReadFromJsonAsync<User>(cancellationToken: Config.CancellationToken);
+        if (user is not { Id: > 0 })
+            throw new InvalidOperationException("Author.Today не вернул пользователя для сохранённого сеанса. Повторите вход во вкладке «Сайты».");
+        UserId = user.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     public override async Task Authorize()

@@ -11,6 +11,12 @@ public partial class MainPage : ContentPage
     public MainPage()
     {
         InitializeComponent();
+        // Razor и XAML генерируются независимо: тип Routes связываем после генерации обоих.
+        blazorWebView.RootComponents.Add(new Microsoft.AspNetCore.Components.WebView.Maui.RootComponent
+        {
+            Selector = "#app",
+            ComponentType = typeof(Components.Routes)
+        });
     }
 
     /// <summary>Системная «Назад» листает историю вкладок внутри приложения, а не закрывает его сразу.</summary>

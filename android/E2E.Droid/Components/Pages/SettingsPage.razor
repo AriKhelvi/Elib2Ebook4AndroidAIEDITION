@@ -9,7 +9,6 @@
 @inject DownloadManager Downloads
 @inject IBookStorage Storage
 @inject ILogStorage LogStorage
-@inject CredentialStore Credentials
 @inject IPlatformServices Platform
 @inject ToastService Toasts
 @inject IJSRuntime Js
@@ -220,7 +219,7 @@
         <div class="card card-body">
             <div class="slider-field">
                 <div class="slider-heading">
-                    <label for="timeout-mode">Таймаут ожидания</label>
+                    <label for="timeout-mode">Соединение и ответ сайта</label>
                     <span aria-hidden="true">@TimeoutLabel</span>
                 </div>
                 <div class="slider-control" style="--slider-progress: @SliderProgress(_timeoutMode)">
@@ -236,7 +235,7 @@
                            @bind="_timeoutMode" @bind:event="oninput" @bind:after="SaveTimeoutMode" />
                 </div>
                 <p id="timeout-description" class="supporting-text flush" aria-live="polite">@TimeoutDescription</p>
-                <p id="timeout-purpose" class="supporting-text flush">Сколько ждать ответ на один сетевой запрос. Пауза между запросами задаётся отдельно ниже.</p>
+                <p id="timeout-purpose" class="supporting-text flush">Сколько ждать соединение и начало ответа. Пауза между запросами в это время не входит.</p>
             </div>
             @if (_timeoutMode == 4)
             {
@@ -246,6 +245,13 @@
                            @bind="_customTimeout" @bind:after="SaveCustomTimeout" />
                 </div>
             }
+
+            <div class="text-field">
+                <label class="text-field-label" for="read-idle-timeout">Простой скачивания, сек (5–3600)</label>
+                <input id="read-idle-timeout" class="text-field-input" type="number" inputmode="numeric" min="5" max="3600" step="1"
+                       @bind="_readIdleTimeout" @bind:after="SaveReadIdleTimeout" />
+            </div>
+            <p class="supporting-text">Сколько ждать следующую порцию данных. Пока сайт передаёт данные, большая книга или аудиокнига может скачиваться дольше.</p>
 
             <hr class="divider" />
             <div class="slider-field">
@@ -312,47 +318,6 @@
         </div>
     </section>
 
-    <section class="section">
-        <h2 class="section-title">Входы на сайты</h2>
-        <div class="card expand-body"><LitnetLoginPanel /></div>
-        <div class="card list">
-            @if (_hosts.Count == 0 && _editHost == null)
-            {
-                <p class="card-note standalone">Для остальных сайтов входов пока нет. Они сохраняются при скачивании, если в «Вход на сайт» отмечено «Запомнить», — или добавьте их здесь.</p>
-            }
-
-            @foreach (var host in _hosts)
-            {
-                @if (_editHost == host)
-                {
-                    @CredentialEditor
-                }
-                else
-                {
-                    <div class="list-item two-line has-actions">
-                        <span class="list-item-leading"><Icon Name="person" /></span>
-                        <span class="list-item-text">
-                            <span class="list-item-headline">@host</span>
-                            <span class="list-item-supporting">@(_logins.GetValueOrDefault(host) ?? "…")</span>
-                        </span>
-                        <button type="button" class="icon-button" @onclick="() => EditCredential(host)" aria-label="Изменить вход для @host"><Icon Name="edit" /></button>
-                    </div>
-                }
-            }
-
-            @if (_editHost == string.Empty)
-            {
-                @CredentialEditor
-            }
-            else if (_editHost == null)
-            {
-                <div class="card-actions">
-                    <button type="button" class="btn btn-text" @onclick="AddCredential"><Icon Name="plus" Size="18" />Добавить вход</button>
-                </div>
-            }
-        </div>
-    </section>
-
     @* Отладка: свёрнута, пока не нужна. Диагностика идёт в фоне и сохраняет журнал файлом — его присылают разработчикам *@
     <section class="section">
         <div class="card list">
@@ -383,7 +348,7 @@
                         Запросит до 10 глав: пробную текстовую книгу, Rulate и Bllate (100–101), Litmarket и RanobeLib.
                         Некоторые сайты возвращают весь текст одним ответом.
                         Потребуется интернет. Через 3 минуты пример отменяется; завершение обработки может занять время. Временные книги удаляются.
-                        Идёт в фоне — приложение можно свернуть. Файл отчёта сохранится в «@LogStorage.DestinationLabel».
+                        Идёт в фоне — приложение можно свернуть. Отчёты обеих проверок автоматически сохраняются в «@(Storage.DestinationLabel)/diagnostics», в том числе после остановки.
                     </p>
                     <div class="text-field">
                         <label class="text-field-label" for="debug-url">Пробная книга</label>
@@ -430,11 +395,11 @@
 
                     @if (!Diagnostics.IsRunning && Diagnostics.Summary != null)
                     {
-                        <p class="supporting-text flush">@Diagnostics.Summary@(Diagnostics.Result != null ? $". Файл: {Diagnostics.Result.Name}" : "")</p>
+                        <p class="supporting-text flush">@Diagnostics.Summary@(Diagnostics.Result != null ? $". Файл: {Diagnostics.ResultLocation}" : "")</p>
                         <div class="card-actions compact">
                             @if (Diagnostics.Result != null)
                             {
-                                <button type="button" class="btn btn-tonal" @onclick="() => LogStorage.Share([Diagnostics.Result])"><Icon Name="share" Size="18" />Поделиться журналом</button>
+                                <button type="button" class="btn btn-tonal" @onclick="() => Storage.Share([Diagnostics.Result])"><Icon Name="share" Size="18" />Поделиться журналом</button>
                             }
                             <button type="button" class="btn btn-text" @onclick="CopyDiagnostics"><Icon Name="copy" Size="18" />Скопировать</button>
                         </div>
@@ -459,6 +424,10 @@
                         <Icon Name="log" Size="18" />Сохранить журнал скачивания и запуска
                     </button>
                     <p id="download-log-status" class="supporting-text flush">@(HasStartupLog ? $"Есть журнал неудачного запуска. Сохранить в «{LogStorage.DestinationLabel}»" : Downloads.Log.Count == 0 ? "Журнала пока нет — сначала скачайте книгу" : $"Записей: {Downloads.Log.Count}. Файлом в «{LogStorage.DestinationLabel}»")</p>
+                    <AccountsExportDialog />
+                    <hr class="divider" />
+                    <OwnerDiagnosticsPanel />
+                    <hr class="divider" />
                     <button type="button" class="btn btn-outlined btn-block" disabled="@(!Diagnostics.CanClearLogs)" @onclick="ClearLogs">
                         Очистить логи
                     </button>
@@ -552,6 +521,7 @@
     private string _pattern;
     private int _timeoutMode;
     private int _customTimeout;
+    private int _readIdleTimeout;
     private int _delayMode;
     private double _customDelay;
     private static string SliderProgress(int position) =>
@@ -574,17 +544,9 @@
     private string _proxyType = "http";
     private string _proxyAddress;
     private bool _dynamicColor = true;
-    private IReadOnlyList<string> _hosts = [];
-    private readonly Dictionary<string, string> _logins = [];
     private string _coreVersion;
     private string _commit;
 
-    // Редактор входа: null — закрыт, "" — новый вход, иначе — сайт, который правим
-    private string _editHost;
-    private string _editSite;
-    private string _editLogin;
-    private string _editPassword;
-    private bool _showPassword;
     private bool _showSiteResults;
 
     protected override async Task OnInitializedAsync()
@@ -598,6 +560,7 @@
         _pattern = Settings.BookNamePattern;
         _timeoutMode = Settings.TimeoutMode;
         _customTimeout = Settings.CustomTimeoutSeconds;
+        _readIdleTimeout = Settings.ReadIdleTimeoutSeconds;
         _delayMode = Settings.DelayMode;
         _customDelay = Settings.CustomDelaySeconds;
         ParseProxy(Settings.Proxy);
@@ -607,7 +570,6 @@
         _coreVersion = metadata.FirstOrDefault(m => m.Key == "Elib2EbookVersion")?.Value;
         _commit = metadata.FirstOrDefault(m => m.Key == "BuildCommit")?.Value;
 
-        await LoadCredentials();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -616,15 +578,6 @@
         {
             _dynamicColor = await Js.InvokeAsync<bool>("e2e.getDynamicEnabled");
             StateHasChanged();
-        }
-    }
-
-    private async Task LoadCredentials()
-    {
-        _hosts = Credentials.Hosts.Where(host => host != "litnet.com").ToArray();
-        foreach (var host in _hosts)
-        {
-            _logins[host] = (await Credentials.GetAsync(host))?.Login ?? "логин не прочитан";
         }
     }
 
@@ -697,17 +650,25 @@
         SavePattern();
     }
 
+    private void SaveReadIdleTimeout()
+    {
+        Settings.ReadIdleTimeoutSeconds = _readIdleTimeout;
+        _readIdleTimeout = Settings.ReadIdleTimeoutSeconds;
+    }
+
     private void SaveTimeoutMode()
     {
         Settings.TimeoutMode = _timeoutMode;
         _timeoutMode = Settings.TimeoutMode;
         _customTimeout = Settings.CustomTimeoutSeconds;
+        _readIdleTimeout = Settings.ReadIdleTimeoutSeconds;
     }
 
     private void SaveCustomTimeout()
     {
         Settings.CustomTimeoutSeconds = _customTimeout;
         _customTimeout = Settings.CustomTimeoutSeconds;
+        _readIdleTimeout = Settings.ReadIdleTimeoutSeconds;
     }
 
     private void SaveDelay()
@@ -769,121 +730,6 @@
         }
 
         Settings.AdditionalTypes = types;
-    }
-
-    // --- Входы на сайты ---------------------------------------------------------------------------
-
-    private RenderFragment CredentialEditor => @<div class="expand-body credential-editor">
-        @if (_editHost == string.Empty)
-        {
-            <div class="text-field">
-                <label class="text-field-label" for="cred-site">Сайт</label>
-                <input id="cred-site" class="text-field-input" placeholder="author.today или ссылка на книгу" autocapitalize="off" spellcheck="false" inputmode="url" @bind="_editSite" @bind:event="oninput" />
-            </div>
-        }
-        else
-        {
-            <h3 class="section-label">@_editHost</h3>
-        }
-        @if (EditingLitnet)
-        {
-            <LitnetLoginPanel />
-            <button type="button" class="btn btn-text" @onclick="CloseEditor">Закрыть</button>
-        }
-        else
-        {
-        <div class="text-field">
-            <label class="text-field-label" for="cred-login">Логин</label>
-            <input id="cred-login" class="text-field-input" autocomplete="off" autocapitalize="off" spellcheck="false" @bind="_editLogin" />
-        </div>
-        <div class="text-field has-trailing">
-            <label class="text-field-label" for="cred-password">Пароль</label>
-            <input id="cred-password" type="@(_showPassword ? "text" : "password")" class="text-field-input" autocomplete="off" @bind="_editPassword" />
-            <button type="button" class="icon-button text-field-trailing" aria-label="@(_showPassword ? "Скрыть пароль" : "Показать пароль")"
-                    @onclick="() => _showPassword = !_showPassword">
-                <Icon Name="@(_showPassword ? "eye-off" : "eye")" />
-            </button>
-        </div>
-        <div class="row">
-            <button type="button" class="btn btn-tonal" @onclick="SaveCredential">Сохранить</button>
-            <button type="button" class="btn btn-text" @onclick="CloseEditor">Отмена</button>
-            @if (!string.IsNullOrEmpty(_editHost))
-            {
-                <button type="button" class="btn btn-text btn-danger push-end" @onclick="RemoveCredential">Удалить</button>
-            }
-        </div>
-        }
-    </div>;
-
-    private bool EditingLitnet => _editHost == "litnet.com"
-        || (string.IsNullOrEmpty(_editHost) && CredentialStore.NormalizeHost(
-            (_editSite ?? "").Contains("://", StringComparison.Ordinal) ? _editSite : "https://" + _editSite) == "litnet.com");
-
-    private void AddCredential()
-    {
-        _editHost = string.Empty;
-        _editSite = _editLogin = _editPassword = string.Empty;
-        _showPassword = false;
-    }
-
-    private async Task EditCredential(string host)
-    {
-        var credential = await Credentials.GetAsync(host);
-        _editHost = host;
-        _editLogin = credential?.Login ?? string.Empty;
-        _editPassword = credential?.Password ?? string.Empty;
-        _showPassword = false;
-    }
-
-    private void CloseEditor()
-    {
-        _editHost = null;
-        _editPassword = null;
-    }
-
-    private async Task SaveCredential()
-    {
-        var host = _editHost;
-        if (string.IsNullOrEmpty(host))
-        {
-            // «author.today», «https://author.today/work/1» — приводим к сайту так же, как при скачивании
-            var site = _editSite?.Trim() ?? string.Empty;
-            host = CredentialStore.NormalizeHost(site.Contains("://", StringComparison.Ordinal) ? site : "https://" + site);
-            if (string.IsNullOrEmpty(host))
-            {
-                Toasts.Show("Укажите сайт — например, author.today", ToastKind.Error);
-                return;
-            }
-        }
-
-        if (host == "litnet.com")
-        {
-            Toasts.Show("Для Litnet используйте кнопку «Войти в Litnet»", ToastKind.Info);
-            return;
-        }
-        if (string.IsNullOrWhiteSpace(_editLogin) || string.IsNullOrEmpty(_editPassword))
-        {
-            Toasts.Show("Нужны и логин, и пароль", ToastKind.Error);
-            return;
-        }
-
-        if (!await Credentials.SaveAsync(host, new SiteCredential(_editLogin.Trim(), _editPassword)))
-        {
-            return; // Редактор остаётся открытым, введённые данные доступны для повторной попытки.
-        }
-        CloseEditor();
-        await LoadCredentials();
-        Toasts.Show($"Вход для {host} сохранён", ToastKind.Success, 3);
-    }
-
-    private async Task RemoveCredential()
-    {
-        var host = _editHost;
-        if (!Credentials.Remove(host)) return;
-        _logins.Remove(host);
-        CloseEditor();
-        await LoadCredentials();
-        Toasts.Show($"Вход для {host} удалён", ToastKind.Info, 3);
     }
 
     private void OnDiagnosticsChanged() => InvokeAsync(StateHasChanged);

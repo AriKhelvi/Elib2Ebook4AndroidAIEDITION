@@ -33,22 +33,39 @@ public abstract class BookmateBookBase
 
 public class BooksYandexBook : BookmateBookBase
 {
+    [JsonPropertyName("authors")]
+    [JsonConverter(typeof(BooksYandexAuthorsConverter))]
+    public BooksYandexAuthor[] Authors { get; set; }
+
+    [JsonPropertyName("narrators")]
+    [JsonConverter(typeof(BooksYandexAuthorsConverter))]
+    public BooksYandexAuthor[] Narrators { get; set; }
+
+    [JsonPropertyName("duration")]
+    public double? DurationSeconds { get; set; }
+
     [JsonPropertyName("authors_objects")]
     public BooksYandexAuthor[] AuthorsObjects { get; set; }
 
     public override BooksYandexAuthor GetAuthor()
     {
-        return AuthorsObjects?.FirstOrDefault();
+        return AuthorsObjects?.FirstOrDefault(author => !string.IsNullOrWhiteSpace(author?.Name))
+            ?? Authors?.FirstOrDefault(author => !string.IsNullOrWhiteSpace(author?.Name));
     }
 }
 
 public class BookmateComic : BookmateBookBase
 {
     [JsonPropertyName("authors")]
+    [JsonConverter(typeof(BooksYandexAuthorsConverter))]
     public BooksYandexAuthor[] Authors { get; set; }
+
+    [JsonPropertyName("authors_objects")]
+    public BooksYandexAuthor[] AuthorsObjects { get; set; }
 
     public override BooksYandexAuthor GetAuthor()
     {
-        return Authors?.FirstOrDefault();
+        return AuthorsObjects?.FirstOrDefault(author => !string.IsNullOrWhiteSpace(author?.Name))
+            ?? Authors?.FirstOrDefault(author => !string.IsNullOrWhiteSpace(author?.Name));
     }
 }

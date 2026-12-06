@@ -13,6 +13,72 @@ public class FicbookGetterTests
     private const string BookHtml = "<html><head><title>Книга</title></head><body><h1>Книга</h1>" +
         "<a itemprop='author' href='/authors/123'>Автор</a><div itemprop='description'>Описание</div></body></html>";
 
+    [Theory]
+    [InlineData("fb2")]
+    [InlineData("epub")]
+    [InlineData("txt")]
+    public async Task AnonymizedRealReaderMarkupReplaysIntoFinishedBookWithoutNetwork(string format)
+    {
+        // Жалоба 3593834: форма API/теги сохранены, текст автора и идентификаторы заменены.
+        var handler = new Handler([PartWithNotes(1, 1, "До главы", "После главы")])
+        { Text = "<right>Выровненный абзац</right>\n<tab>Основной абзац" };
+        var directory = Path.Combine(Path.GetTempPath(), "ficbook-replay-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var options = new Options { Format = [format], SavePath = directory, BookNamePattern = "{Book.Title}" };
+            using var getter = await CreateGetter(handler, options);
+            using var book = await getter.Get(BookUri);
+            await Elib2Ebook.DomainServices.Misc.BuilderProvider.Get(format, options,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance).Build(book);
+            Assert.Equal(3, handler.Requests.Count);
+            Assert.Single(handler.TextRequests);
+            var path = Path.Combine(directory, "Книга." + format);
+            string readable;
+            if (format == "epub")
+            {
+                using var archive = System.IO.Compression.ZipFile.OpenRead(path);
+                using var stream = archive.Entries.Single(e => e.FullName.EndsWith("chapter-1.html")).Open();
+                readable = System.Xml.Linq.XDocument.Load(stream).Root!.Value;
+            }
+            else if (format == "fb2") readable = System.Xml.Linq.XDocument.Load(path).Root!.Value;
+            else readable = await File.ReadAllTextAsync(path);
+            Assert.Contains("Выровненный абзац", readable);
+            Assert.DoesNotContain("<right>", readable);
+            Assert.DoesNotContain("<tab>", readable);
+            var before = readable.IndexOf("До главы", StringComparison.Ordinal);
+            var text = readable.IndexOf("Основной абзац", StringComparison.Ordinal);
+            var after = readable.IndexOf("После главы", StringComparison.Ordinal);
+            Assert.True(before >= 0 && text > before && after > text);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BrowserSessionKeepsCapturedOriginInsteadOfAnonymousMirrorFallback(bool challenge)
+    {
+        var handler = new Handler([Part(1, 1)]) { Override = challenge ? _ => Challenge() : null };
+        var session = new BrowserSiteSession
+        {
+            SiteOrigin = "https://ficbook.net",
+            Scopes = [new() { Origin = "https://ficbook.net", Cookie = "session=private-cookie" }]
+        };
+        using var getter = await CreateGetter(handler, new Options
+        {
+            SiteSession = new(BrowserSiteSession.Kind, session.Serialize(), "ficbook.net")
+        });
+        if (challenge) await Assert.ThrowsAnyAsync<HttpRequestException>(() => getter.Get(BookUri));
+        else
+        {
+            using var book = await getter.Get(BookUri);
+            Assert.Single(book.Chapters);
+        }
+        Assert.NotEmpty(handler.Requests);
+        Assert.All(handler.Requests, request => Assert.Equal("ficbook.net", request.Url.Host));
+        Assert.Equal(challenge ? 1 : 3, handler.Requests.Count);
+    }
+
     [Fact]
     public async Task UsesMobileApiAndCanonicalPublicLinks()
     {
@@ -176,6 +242,107 @@ public class FicbookGetterTests
     }
 
     [Fact]
+    public async Task ChapterNotesKeepOrderAndSafeFormattingWithoutExtraRequestsOrChapters()
+    {
+        var handler = new Handler([PartWithNotes(1, 1,
+            "<p onclick='steal()'>Перед текстом <b>важное</b>: &lt;right&gt; &amp;.</p>",
+            "<p>После текста <i>пояснение</i> <a href='javascript:steal()'>ссылка</a>.</p><script>literal()</script>")])
+        { Text = "Основной текст" };
+        using var getter = await CreateGetter(handler);
+
+        using var book = await getter.Get(BookUri);
+
+        var chapter = Assert.Single(book.Chapters);
+        var document = new HtmlAgilityPack.HtmlDocument();
+        document.LoadHtml(chapter.Content);
+        var text = WebUtility.HtmlDecode(document.DocumentNode.InnerText);
+        Assert.True(text.IndexOf("Перед текстом", StringComparison.Ordinal) < text.IndexOf("Основной текст", StringComparison.Ordinal));
+        Assert.True(text.IndexOf("Основной текст", StringComparison.Ordinal) < text.IndexOf("После текста", StringComparison.Ordinal));
+        Assert.Contains("Примечание перед главой", text);
+        Assert.Contains("Примечание после главы", text);
+        Assert.Contains("<right> &.", text);
+        Assert.Contains("<script>literal()</script>", text);
+        Assert.Equal("важное", document.DocumentNode.SelectSingleNode("//b")?.InnerText);
+        Assert.Equal("пояснение", document.DocumentNode.SelectSingleNode("//i")?.InnerText);
+        Assert.Null(document.DocumentNode.SelectSingleNode("//a|//script|//right"));
+        Assert.All(document.DocumentNode.Descendants().Where(node => node.NodeType == HtmlAgilityPack.HtmlNodeType.Element),
+            node => Assert.Empty(node.Attributes));
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Single(handler.TextRequests);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("\"\"")]
+    [InlineData("\" \\r\\n\\t \"")]
+    [InlineData("\"<p><br /></p>\"")]
+    [InlineData("\"<tab><center></center>\"")]
+    [InlineData("17")]
+    [InlineData("false")]
+    [InlineData("{}")]
+    [InlineData("[\"Неизвестный контракт\"]")]
+    public async Task EmptyOrUnsupportedOptionalNotesDoNotCreateHeadingsOrReplaceTheChapter(string valueJson)
+    {
+        using var value = JsonDocument.Parse(valueJson);
+        var handler = new Handler([PartWithNotes(1, 1, value.RootElement, value.RootElement)]) { Text = "Основной текст" };
+        using var getter = await CreateGetter(handler);
+
+        using var book = await getter.Get(BookUri);
+
+        Assert.Equal("<p>Основной текст</p>", Assert.Single(book.Chapters).Content);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyThePresentNoteGetsItsHeading(bool before)
+    {
+        var handler = new Handler([PartWithNotes(1, 1, before ? "Заметка" : null, before ? null : "Заметка")]);
+        using var getter = await CreateGetter(handler);
+
+        using var book = await getter.Get(BookUri);
+
+        var content = Assert.Single(book.Chapters).Content;
+        Assert.Contains(before ? "Примечание перед главой" : "Примечание после главы", content);
+        Assert.DoesNotContain(before ? "Примечание после главы" : "Примечание перед главой", content);
+    }
+
+    [Fact]
+    public async Task NotesFollowTheSelectedChapterAfterSortingAndDoNotAlterTheRange()
+    {
+        var handler = new Handler([
+            PartWithNotes(30, 3, "Пропущено до 3", "Пропущено после 3"),
+            PartWithNotes(10, 1, "Пропущено до 1", "Пропущено после 1"),
+            PartWithNotes(20, 2, "Выбранное до", "Выбранное после")
+        ]);
+        using var getter = await CreateGetter(handler, new Options { Start = 2, End = 2 });
+
+        using var book = await getter.Get(BookUri);
+
+        var content = Assert.Single(book.Chapters).Content;
+        Assert.Contains("Выбранное до", content);
+        Assert.Contains("Выбранное после", content);
+        Assert.DoesNotContain("Пропущено", content);
+        Assert.Equal(20, ReadPartId(Assert.Single(handler.TextRequests)));
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("<p><br /></p>")]
+    public async Task NonemptyNotesCannotTurnAMissingMainTextIntoASuccessfulChapter(string mainText)
+    {
+        var handler = new Handler([PartWithNotes(1, 1, "До", "После")]) { Text = mainText };
+        using var getter = await CreateGetter(handler);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(BookUri));
+
+        Assert.Single(handler.TextRequests);
+    }
+
+    [Fact]
     public async Task PlainTextPreservesLiteralMarkupAndDecodesEntitiesOnlyOnce()
     {
         const string source = "2 < 3 & 5 > 4\r\n\r\n<герой> &lt;замок&gt;\n\t\nПоследний абзац";
@@ -210,6 +377,53 @@ public class FicbookGetterTests
         Assert.Equal("жирный", doc.DocumentNode.SelectSingleNode("//b|//strong")?.InnerText);
         Assert.Equal("курсивный", doc.DocumentNode.SelectSingleNode("//i|//em")?.InnerText);
         Assert.Equal("Первый жирный & курсивный.Второй абзац", WebUtility.HtmlDecode(doc.DocumentNode.InnerText));
+    }
+
+    [Fact]
+    public async Task ReaderTagsPreserveIndentationAndCenteredSeparatorWithoutExposingAttributes()
+    {
+        var handler = new Handler([Part(1, 1)])
+        {
+            Text = "<tab>Первый абзац</tab>\n<tab><CENTER style='background:url(https://example.test/)' onclick='steal()'>"
+                + "<b>***</b></CENTER>\n<TAB />Последний <герой> &lt;center&gt; &amp;lt;tab&amp;gt; <tablet>"
+        };
+        using var getter = await CreateGetter(handler);
+
+        using var book = await getter.Get(BookUri);
+
+        var doc = new HtmlAgilityPack.HtmlDocument();
+        doc.LoadHtml(Assert.Single(book.Chapters).Content);
+        var separator = Assert.Single(doc.DocumentNode.SelectNodes("//div[@style]"));
+        Assert.Equal("text-align:center", separator.GetAttributeValue("style", ""));
+        Assert.Equal("***", separator.InnerText);
+        Assert.Equal("***", separator.SelectSingleNode("b")?.InnerText);
+        Assert.Null(doc.DocumentNode.SelectSingleNode("//tab|//center|//tablet|//герой"));
+        var text = WebUtility.HtmlDecode(doc.DocumentNode.InnerText);
+        Assert.StartsWith(new string('\u00a0', 6) + "Первый абзац", text);
+        Assert.Contains(new string('\u00a0', 6) + "Последний <герой> <center> &lt;tab&gt; <tablet>", text);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.DoesNotContain(doc.DocumentNode.Descendants().SelectMany(node => node.Attributes),
+            attribute => attribute.Name != "style" || attribute.Value != "text-align:center");
+    }
+
+    [Theory]
+    [InlineData("<tab>Первый\n<tab>Второй", "Первый", "Второй")]
+    [InlineData("<center>***</center>", "***", "***")]
+    public async Task ReaderTagsAreRecognizedWithoutOtherHtmlTags(string source, string first, string last)
+    {
+        var handler = new Handler([Part(1, 1)]) { Text = source };
+        using var getter = await CreateGetter(handler);
+
+        using var book = await getter.Get(BookUri);
+
+        var doc = new HtmlAgilityPack.HtmlDocument();
+        doc.LoadHtml(Assert.Single(book.Chapters).Content);
+        var text = WebUtility.HtmlDecode(doc.DocumentNode.InnerText);
+        Assert.Contains(first, text);
+        Assert.Contains(last, text);
+        Assert.DoesNotContain("<tab>", text);
+        Assert.DoesNotContain("<center>", text);
+        Assert.DoesNotContain("</center>", text);
     }
 
     [Fact]
@@ -260,6 +474,7 @@ public class FicbookGetterTests
     [InlineData("{\"result\":true,\"data\":\"\"}")]
     [InlineData("{\"result\":true,\"data\":\" \\n \\t\"}")]
     [InlineData("{\"result\":true,\"data\":\"<p><br /></p>\"}")]
+    [InlineData("{\"result\":true,\"data\":\"<tab><center></center>\"}")]
     [InlineData("{\"result\":true,\"data\":null}")]
     [InlineData("{\"result\":true,\"data\":{\"text\":\"Другой контракт\"}}")]
     [InlineData("<html><h1>Войдите на сайт</h1></html>")]
@@ -390,6 +605,9 @@ public class FicbookGetterTests
 
     private static object Part(long id, int order, string title = "Глава", bool isPublic = true)
         => new { id, order_num = order, part_title = title, is_public = isPublic };
+
+    private static object PartWithNotes(long id, int order, object before, object after)
+        => new { id, order_num = order, part_title = "Глава", is_public = true, comment_before = before, comment_after = after };
 
     private static async Task<FicbookGetter> CreateGetter(Handler handler, Options options = null,
         CancellationToken cancellationToken = default)

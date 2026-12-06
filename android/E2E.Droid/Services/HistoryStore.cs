@@ -122,6 +122,22 @@ public sealed class HistoryStore
         Changed?.Invoke();
     }
 
+    /// <summary>Убирает завершённые неудачные попытки только из истории; файлы и обложки остаются на месте.</summary>
+    public int RemoveFailed()
+    {
+        int removed;
+        lock (_sync)
+        {
+            var records = Load();
+            var remaining = records.Where(record => !record.Failed).ToList();
+            removed = records.Count - remaining.Count;
+            if (removed == 0) return 0;
+            Save(remaining);
+        }
+        Changed?.Invoke();
+        return removed;
+    }
+
     private List<BookRecord> Load()
     {
         if (_records != null)
