@@ -437,6 +437,49 @@ public class LitnetBatchTests
         Assert.Single(handler.Batches);
     }
 
+    [Fact]
+    public async Task DisabledImageOnlyChaptersDoNotChangeBatchProgressOrSelectedSourceRange()
+    {
+        var log = new ProgressLogger();
+        var options = new Options { NoImage = true, Start = 2, End = 103 };
+        var handler = new FakeHandler
+        {
+            ChapterCount = 104,
+            ChapterJson = id => JsonSerializer.Serialize(new[] { id is 2 or 101
+                ? "<img src='https://publiccdn.litnet.com/illustration.png'>" : "<p>Текст главы</p>" })
+        };
+        using var getter = new LitnetGetter(new BookGetterConfig(options, new HttpClient(handler),
+            new CookieContainer(), TempFolderFactory.Create(null), log));
+
+        using var book = await getter.Get(BookUri);
+
+        Assert.Equal(new[] { 100, 2 }, handler.Batches.Select(batch => batch.Length));
+        Assert.Equal(Enumerable.Range(2, 102).Select(id => (long)id), handler.Batches.SelectMany(batch => batch));
+        Assert.Equal(100, book.Chapters.Count());
+        Assert.DoesNotContain(book.Chapters, chapter => chapter.Title is "Глава 2" or "Глава 101");
+        Assert.Contains("Получаю текст глав Litnet 1–100 из 102", log.Lines);
+        Assert.Contains("Получаю текст глав Litnet 101–102 из 102", log.Lines);
+        Assert.Equal(new ChapterSelection(2, 103, "Глава 2", "Глава 103"), options.SelectedChapterRange);
+        Assert.Equal(2, log.Lines.Count(line => line.Contains("только иллюстрации") && line.Contains("отключены")));
+        Assert.Contains(log.DebugLines, line => line.Contains("без картинок=True") && line.Contains("изображений=1") && line.Contains("символов текста=0"));
+        Assert.DoesNotContain(log.DebugLines, line => line.Contains("illustration.png") || line.Contains("Текст главы"));
+    }
+
+    [Theory]
+    [InlineData("<img src='https://publiccdn.litnet.com/illustration.png'>")]
+    [InlineData("<p><img src='https://publiccdn.litnet.com/illustration.png'></p>")]
+    public async Task EntirelyImageOnlySelectionWithDisabledImagesFailsClearly(string html)
+    {
+        var handler = new FakeHandler { ChapterCount = 2, ChapterJson = _ => JsonSerializer.Serialize(new[] { html }) };
+        using var getter = CreateGetter(new Options { NoImage = true }, handler);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(BookUri));
+
+        Assert.Contains("только иллюстрации", error.Message);
+        Assert.Contains("отключены", error.Message);
+        Assert.Single(handler.Batches);
+    }
+
     private sealed class ProgressLogger : ILogger
     {
         public List<string> Lines { get; } = [];
@@ -481,6 +524,7 @@ public class LitnetBatchTests
         public bool AdultOnly { get; init; }
         public long? BrokenChapter { get; init; }
         public byte[] BrokenEntry { get; init; }
+        public Func<long, string> ChapterJson { get; init; } = _ => "[\"<p>Текст главы</p>\"]";
         public Action<int> BeforeBatch { get; init; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -510,7 +554,7 @@ public class LitnetBatchTests
                     BeforeBatch?.Invoke(Batches.Count);
                     // Сервер может вернуть главы в другом порядке и обрезать большой запрос.
                     var entries = ids.Take(ReturnedChapterLimit ?? (OmitLastChapter ? ids.Length - 1 : 100)).Reverse().Select(id =>
-                        ($"{id}.gz", id == BrokenChapter ? BrokenEntry : LitnetArchiveTestSupport.Encrypt("[\"<p>Текст главы</p>\"]")));
+                        ($"{id}.gz", id == BrokenChapter ? BrokenEntry : LitnetArchiveTestSupport.Encrypt(ChapterJson(id))));
                     var archive = new ByteArrayContent(LitnetArchiveTestSupport.Archive(entries));
                     archive.Headers.ContentType = new("application/zip");
                     return Task.FromResult(TestHttpResponse.Create(HttpStatusCode.OK, request, archive));

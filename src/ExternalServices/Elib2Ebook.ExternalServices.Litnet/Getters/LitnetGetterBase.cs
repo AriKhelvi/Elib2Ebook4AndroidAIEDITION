@@ -643,10 +643,12 @@ public abstract partial class LitnetGetterBase(BookGetterConfig config) : Getter
             Config.Logger.LogWarning("Litnet: в выбранном диапазоне доступно {Available} глав, закрыто {Closed}. Сохраняю только доступный фрагмент; закрытые главы не запрашиваются.",
                 selected.Count, inaccessible);
         }
+        var processed = 0;
+        var skippedIllustrations = 0;
         foreach (var batch in selected.Chunk(ChapterBatchSize))
         {
             Config.CancellationToken.ThrowIfCancellationRequested();
-            Config.Logger.LogInformation("Получаю текст глав Litnet {Start}–{End} из {Total}", result.Count + 1, result.Count + batch.Length, selected.Count);
+            Config.Logger.LogInformation("Получаю текст глав Litnet {Start}–{End} из {Total}", processed + 1, processed + batch.Length, selected.Count);
             var map = await GetChapterBatch(token, batch, chapterPositions, bookId);
             foreach (var content in batch)
             {
@@ -667,17 +669,39 @@ public abstract partial class LitnetGetterBase(BookGetterConfig config) : Getter
                     // Не выводим тело ответа, токен сеанса или адрес API с учётными данными.
                     throw new InvalidOperationException($"Litnet вернул некорректный текст главы {title.CoverQuotes()}. Неполная книга не будет сохранена.");
                 }
-                if (string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(chapterDoc.DocumentNode.InnerText)) && chapterDoc.QuerySelector("img, image") == null)
+                // Состояние исходной главы важно проверить до GetImages: отключённые
+                // иллюстрации удаляются из DOM и могут оставить пустую строку или <p></p>.
+                var textCharacters = WebUtility.HtmlDecode(chapterDoc.DocumentNode.InnerText).Count(character => !char.IsWhiteSpace(character));
+                var imageCount = chapterDoc.QuerySelectorAll("img, image").Count();
+                Config.Logger.LogDebug("Litnet: структура главы; позиция={Position}; без картинок={NoImage}; изображений={Images}; символов текста={TextCharacters}",
+                    chapterPositions[content.Id], Config.Options.NoImage, imageCount, textCharacters);
+                if (textCharacters == 0 && imageCount == 0)
                     throw new InvalidOperationException($"Litnet вернул пустую главу {title.CoverQuotes()}. Неполная книга не будет сохранена.");
+                processed++;
+                if (textCharacters == 0 && imageCount > 0 && Config.Options.NoImage)
+                {
+                    skippedIllustrations++;
+                    Config.Logger.LogInformation("Глава {Title} содержит только иллюстрации и пропущена: иллюстрации отключены в настройках.", title.CoverQuotes());
+                    continue;
+                }
+                var images = (await GetImages(chapterDoc, SystemUrl)).ToArray();
+                Config.Logger.LogDebug("Litnet: обработка изображений главы; позиция={Position}; сохранено={Images}",
+                    chapterPositions[content.Id], images.Length);
+                // При включённых иллюстрациях пустой контейнер после ошибки картинки
+                // не должен считаться полученным текстом только из-за HTML-разметки.
+                if (textCharacters == 0 && images.Length == 0)
+                    throw new InvalidOperationException($"Не удалось получить иллюстрации главы {title.CoverQuotes()}, в которой нет текста. Неполная книга не будет сохранена.");
                 result.Add(new Chapter
                 {
                     Title = title,
-                    Images = await GetImages(chapterDoc, SystemUrl),
+                    Images = images,
                     Content = chapterDoc.DocumentNode.InnerHtml
                 });
             }
         }
 
+        if (result.Count == 0 && skippedIllustrations > 0)
+            throw new InvalidOperationException("Выбранные главы Litnet содержат только иллюстрации, а иллюстрации отключены в настройках. Включите их или выберите главы с текстом; пустая книга не будет сохранена.");
         return result;
     }
 
