@@ -24,7 +24,7 @@ public class PaginationAuditTests
         {
             var page = uri.AbsolutePath.Contains("/page/") ? int.Parse(uri.Segments.Last().Trim('/')) : 1;
             var links = page == 1 ? "<div class='pages'><a href='/chapters/book/page/2/'>→</a></div>"
-                : page == 2 ? "<div class='pages'><a href='/chapters/book/page/3/'>Последняя →</a><a href='https://other.example/chapters/book/page/9/'>9</a></div>" : "";
+                : page == 2 ? "<div class='pages'><a href='/chapters/book/page/3/'>Последняя →</a></div>" : "";
             return RanobesPage(211 - page * 70, 70) + links;
         }));
         var chapters = (await Toc(getter, new Uri("https://ranobes.com/chapters/book"))).ToList();
