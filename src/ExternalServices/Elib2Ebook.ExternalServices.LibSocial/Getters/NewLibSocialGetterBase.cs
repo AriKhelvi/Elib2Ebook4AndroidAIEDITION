@@ -19,9 +19,9 @@ namespace Elib2Ebook.ExternalServices.LibSocial.Getters;
 
 public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBase(config)
 {
-    private static Uri AuthHost => new("https://auth.lib.social/");
+    private Uri AuthHost => LibSocialOAuth.AuthOrigin(SystemUrl.IdnHost);
 
-    private static Uri ApiHost => new("https://api.cdnlibs.org/");
+    private Uri ApiHost => LibSocialOAuth.ApiOrigin(SystemUrl.IdnHost);
 
     private static Uri BaseImageHost => new("https://cover.imglib.info/");
 
@@ -184,7 +184,7 @@ public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBa
 
             var verificationUrl = GetAuthFormUri(altchaWidget.GetAttributeValue("challengeurl", string.Empty));
             Config.Logger.LogInformation("Выполняю проверку формы входа LibSocial");
-            payload[fieldName] = await LibSocialAltcha.CreatePayloadAsync(Config, verificationUrl);
+            payload[fieldName] = await LibSocialAltcha.CreatePayloadForSiteAsync(Config, verificationUrl, SystemUrl.IdnHost);
         }
 
         await Config.Client.PostHtmlDocWithTriesAsync(AuthHost.MakeRelativeUri("/auth/login"), new FormUrlEncodedContent(payload));
@@ -268,7 +268,7 @@ public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBa
     private static bool IsPostForm(HtmlNode form)
         => string.Equals(form.GetAttributeValue("method", string.Empty), "post", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsLoginForm(HtmlNode form)
+    private bool IsLoginForm(HtmlNode form)
     {
         if (form.QuerySelectorAll("input").Any(input =>
                 string.Equals(input.GetAttributeValue("type", string.Empty), "password", StringComparison.OrdinalIgnoreCase) ||
@@ -279,7 +279,7 @@ public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBa
                string.Equals(Uri.UnescapeDataString(action.AbsolutePath).TrimEnd('/'), "/auth/login", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsOAuthConfirmationForm(HtmlNode form)
+    private bool IsOAuthConfirmationForm(HtmlNode form)
     {
         if (IsLoginForm(form) || form.QuerySelector("input[type=hidden][name=_token]") == null)
             return false;
@@ -290,7 +290,7 @@ public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBa
                Uri.UnescapeDataString(action.AbsolutePath).StartsWith("/auth/oauth/", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static Uri GetAuthFormUri(string value)
+    private Uri GetAuthFormUri(string value)
     {
         if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(AuthHost, value, out var uri) ||
             uri.Scheme != Uri.UriSchemeHttps || uri.Port != 443 || !string.IsNullOrEmpty(uri.UserInfo) ||

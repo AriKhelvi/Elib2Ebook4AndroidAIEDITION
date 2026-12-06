@@ -36,7 +36,7 @@ public sealed class SiteRequestPolicy
         AddKnownSite(TimeSpan.Zero, "bookstab.ru", "api.bookstab.ru");
         AddKnownSite(TimeSpan.Zero, "dark-novels.ru", "api.dark-novels.ru");
         AddKnownSite(TimeSpan.Zero, "books.yandex.ru", "api.bookmate.ru");
-        AddKnownSite(TimeSpan.Zero, "mangalib.me", "mangalib.org", "ranobelib.me", "hentailib.me", "v2.slashlib.me", "api.cdnlibs.org");
+        AddKnownSite(TimeSpan.Zero, "mangalib.me", "mangalib.org", "ranobelib.me", "hentailib.me", "v2.slashlib.me", "api.cdnlibs.org", "hapi.hentaicdn.org");
     }
 
     /// <summary>Регистрация уже выбранного владельцем зеркала; сама по себе не разрешает передачу учётных данных.</summary>

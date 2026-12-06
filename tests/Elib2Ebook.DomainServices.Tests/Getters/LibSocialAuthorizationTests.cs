@@ -102,6 +102,40 @@ public class LibSocialAuthorizationTests
         Assert.Equal(6, fixture.Transport.Calls);
     }
 
+    [Fact]
+    public async Task SlashLibPasswordLoginUsesItsOwnAuthAndApiIncludingAltcha()
+    {
+        using var fixture = new AuthFixture(HttpStatusCode.Redirect, siteHost: "v2.slashlib.me",
+            loginPage: AuthFixture.LoginForm("<altcha-widget challengeurl='https://auth.hentaicdn.org/altcha/challenge'></altcha-widget>"));
+
+        await fixture.Getter.Authorize();
+
+        Assert.Single(fixture.LoginPayloads);
+        Assert.Equal(1, fixture.AltchaRequests);
+        Assert.Equal(1, fixture.TokenExchanges);
+        Assert.Contains("POST auth.hentaicdn.org/auth/login", fixture.Requests);
+        Assert.Contains("POST hapi.hentaicdn.org/api/auth/oauth/token", fixture.Requests);
+        Assert.DoesNotContain(fixture.Requests, request => request.Contains("auth.lib.social") || request.Contains("api.cdnlibs.org"));
+        Assert.DoesNotContain(fixture.Logger.Messages, message => message.Contains("private-"));
+    }
+
+    [Theory]
+    [InlineData("https://auth.lib.social/auth/login")]
+    [InlineData("https://auth.hentaicdn.org.attacker.example/auth/login")]
+    [InlineData("http://auth.hentaicdn.org/auth/login")]
+    [InlineData("https://auth.hentaicdn.org:444/auth/login")]
+    public async Task SlashLibNeverSubmitsPasswordToAnotherAuthenticationOrigin(string action)
+    {
+        var login = $"<form method='post' action='{action}'><input name='_token' value='private-csrf'><input type='password' name='password'></form>";
+        using var fixture = new AuthFixture(HttpStatusCode.Redirect, siteHost: "v2.slashlib.me", loginPage: login);
+
+        await Assert.ThrowsAsync<Exception>(fixture.Getter.Authorize);
+
+        Assert.Equal(1, fixture.Transport.Calls);
+        Assert.Empty(fixture.LoginPayloads);
+        Assert.Equal(0, fixture.TokenExchanges);
+    }
+
     [Theory]
     [InlineData(null, "/altcha/challenge")]
     [InlineData("verification", "https://auth.lib.social/altcha/challenge")]
@@ -311,7 +345,7 @@ public class LibSocialAuthorizationTests
     {
         public AfAuditSupport.Handler Transport { get; }
         public BookGetterConfig Config { get; }
-        public RanobeLibGetter Getter { get; }
+        public NewLibSocialGetterBase Getter { get; }
         public CapturingLogger Logger { get; } = new();
         public int TokenExchanges { get; private set; }
         public string ExchangedCode { get; private set; }
@@ -322,19 +356,23 @@ public class LibSocialAuthorizationTests
 
         public AuthFixture(HttpStatusCode confirmationStatus, HttpStatusCode callbackStatus = HttpStatusCode.OK,
             string loginPage = null, string confirmationPage = null, bool redirectLogin = false, bool returnToLogin = false,
-            bool hasCredentials = true, HttpStatusCode tokenStatus = HttpStatusCode.OK)
+            bool hasCredentials = true, HttpStatusCode tokenStatus = HttpStatusCode.OK, string siteHost = "ranobelib.me")
         {
-            var options = new Options { Login = hasCredentials ? "private-login" : null, Password = hasCredentials ? "private-password" : null, DelayMode = 1 };
+            var options = new Options { Url = [$"https://{siteHost}/ru/manga/1--test"], Login = hasCredentials ? "private-login" : null, Password = hasCredentials ? "private-password" : null, DelayMode = 1 };
+            var authHost = siteHost == "v2.slashlib.me" ? "auth.hentaicdn.org" : "auth.lib.social";
+            var apiHost = siteHost == "v2.slashlib.me" ? "hapi.hentaicdn.org" : "api.cdnlibs.org";
             var challengeRequests = 0;
             Transport = new AfAuditSupport.Handler(request =>
             {
                 var path = request.RequestUri.AbsolutePath;
                 Requests.Add($"{request.Method} {request.RequestUri.Host}{path}");
+                Assert.Equal(path.StartsWith("/api/") ? apiHost : path == "/ru/front/auth/oauth/callback" || path == "/" ? siteHost : authHost,
+                    request.RequestUri.IdnHost);
                 if (request.Method == HttpMethod.Get && path == "/auth/oauth/authorize")
                 {
                     var firstRequest = ++challengeRequests == 1;
                     if ((firstRequest && redirectLogin) || (!firstRequest && returnToLogin))
-                        return Redirect("https://auth.lib.social/auth/login");
+                        return Redirect($"https://{authHost}/auth/login");
                     return Html(firstRequest ? loginPage ?? LoginForm() : confirmationPage ?? ConfirmationForm());
                 }
                 if (request.Method == HttpMethod.Get && path == "/auth/login")
@@ -342,9 +380,9 @@ public class LibSocialAuthorizationTests
                 if (request.Method == HttpMethod.Post && path == "/auth/login")
                 {
                     LoginPayloads.Add(ReadForm(request));
-                    return redirectLogin ? Redirect("https://ranobelib.me/") : Html("<p>Вход принят</p>");
+                    return redirectLogin ? Redirect($"https://{siteHost}/") : Html("<p>Вход принят</p>");
                 }
-                if (request.Method == HttpMethod.Get && request.RequestUri.Host == "ranobelib.me" && path == "/")
+                if (request.Method == HttpMethod.Get && request.RequestUri.Host == siteHost && path == "/")
                     return Html("<p>Главная страница</p>");
                 if (request.Method == HttpMethod.Get && path == "/altcha/challenge")
                 {
@@ -360,7 +398,7 @@ public class LibSocialAuthorizationTests
                     ConfirmationPosts++;
                     var response = Html("private-response-body", confirmationStatus);
                     if (confirmationStatus == HttpStatusCode.Redirect)
-                        response.Headers.Location = new Uri("https://ranobelib.me/ru/front/auth/oauth/callback?code=private-authorization-code&state=private-state");
+                        response.Headers.Location = new Uri($"https://{siteHost}/ru/front/auth/oauth/callback?code=private-authorization-code&state=private-state");
                     return response;
                 }
                 if (request.Method == HttpMethod.Get && path == "/ru/front/auth/oauth/callback")
@@ -377,7 +415,7 @@ public class LibSocialAuthorizationTests
             // Настоящая политика выполняет переход OAuth, весь транспорт остаётся подставным.
             var policy = new RequestPolicyHandler(new RequestPacer(options, new SiteRequestPolicy()), Logger, Transport);
             Config = AfAuditSupport.Config(policy, options, Logger);
-            Getter = new RanobeLibGetter(Config);
+            Getter = siteHost == "v2.slashlib.me" ? new SlashLibGetter(Config) : new RanobeLibGetter(Config);
         }
 
         public void AssertNoTokenExchange()

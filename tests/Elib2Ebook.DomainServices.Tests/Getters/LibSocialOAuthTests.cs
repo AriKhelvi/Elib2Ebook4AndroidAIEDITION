@@ -80,6 +80,36 @@ public sealed class LibSocialOAuthTests
     }
 
     [Theory]
+    [InlineData("v2.slashlib.me", "auth.hentaicdn.org", "hapi.hentaicdn.org")]
+    [InlineData("mangalib.me", "auth.lib.social", "api.cdnlibs.org")]
+    [InlineData("mangalib.org", "auth.lib.social", "api.cdnlibs.org")]
+    [InlineData("ranobelib.me", "auth.lib.social", "api.cdnlibs.org")]
+    [InlineData("hentailib.me", "auth.lib.social", "api.cdnlibs.org")]
+    public async Task OAuthUsesOnlyTheApiAndAuthOriginAssignedToSelectedSite(string host, string auth, string api)
+    {
+        var request = LibSocialOAuth.CreateAuthorization(host);
+        Assert.Equal(auth, request.AuthorizationUri.IdnHost);
+        Assert.Equal(host, request.CallbackUri.IdnHost);
+        var handler = new Handler();
+        using var client = new HttpClient(handler);
+        await LibSocialOAuth.ExchangeAsync(client, request,
+            new(request.CallbackUri + "?code=test-code&state=" + request.State), CancellationToken.None);
+        Assert.Equal($"https://{api}/api/auth/oauth/token", handler.Url);
+    }
+
+    [Theory]
+    [InlineData("v2.shlib.life")]
+    [InlineData("v2.slashlib.me.attacker.example")]
+    [InlineData("hapi.hentaicdn.org")]
+    [InlineData("unknown.example")]
+    public void ServerOrMirrorCannotChooseAnArbitraryCredentialEndpoint(string host)
+    {
+        Assert.Throws<ArgumentException>(() => LibSocialOAuth.ApiOrigin(host));
+        Assert.Throws<ArgumentException>(() => LibSocialOAuth.AuthOrigin(host));
+        Assert.Throws<ArgumentException>(() => LibSocialOAuth.CreateAuthorization(host));
+    }
+
+    [Theory]
     [InlineData("{\"id\":42}", true)]
     [InlineData("{\"data\":{\"id\":42,\"preferences\":{}}}", true)]
     [InlineData("{\"data\":{\"id\":42},\"error\":null,\"errors\":[]}", true)]
@@ -184,7 +214,8 @@ public sealed class LibSocialOAuthTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            Assert.Equal("https://api.cdnlibs.org/api/auth/me", request.RequestUri.AbsoluteUri);
+            Assert.Equal(host == "v2.slashlib.me" ? "https://hapi.hentaicdn.org/api/auth/me"
+                : "https://api.cdnlibs.org/api/auth/me", request.RequestUri.AbsoluteUri);
             Assert.Equal("Bearer", request.Headers.Authorization.Scheme);
             Assert.Equal("private-token", request.Headers.Authorization.Parameter);
             Assert.Equal(siteId, request.Headers.GetValues("Site-Id").Single());

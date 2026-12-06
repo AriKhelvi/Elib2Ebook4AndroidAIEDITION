@@ -390,12 +390,12 @@ public sealed class AccountAuthServiceTests
     }
 
     [Theory]
-    [InlineData("ranobelib.me", "3")]
-    [InlineData("mangalib.me", "1")]
-    [InlineData("mangalib.org", "1")]
-    [InlineData("hentailib.me", "4")]
-    [InlineData("v2.slashlib.me", "2")]
-    public async Task LibSocialStartsOnSelectedSiteAndValidatesCapturedTokenBeforeSaving(string host, string siteId)
+    [InlineData("ranobelib.me", "3", "api.cdnlibs.org")]
+    [InlineData("mangalib.me", "1", "api.cdnlibs.org")]
+    [InlineData("mangalib.org", "1", "api.cdnlibs.org")]
+    [InlineData("hentailib.me", "4", "api.cdnlibs.org")]
+    [InlineData("v2.slashlib.me", "2", "hapi.hentaicdn.org")]
+    public async Task LibSocialStartsOnSelectedSiteAndValidatesCapturedTokenBeforeSaving(string host, string siteId, string apiHost)
     {
         var fixture = new Fixture("{\"data\":{\"id\":42}}");
         var previous = await fixture.Store.SaveAccountAsync(host, new("previous", "previous-password"));
@@ -405,7 +405,7 @@ public sealed class AccountAuthServiceTests
         Assert.Equal($"https://{host}/ru/front/auth", fixture.Browser.Request.Origin.AbsoluteUri);
         Assert.Equal(0, fixture.Browser.Authorizations);
         Assert.Equal(1, fixture.Handler.Calls);
-        Assert.Equal("https://api.cdnlibs.org/api/auth/me", fixture.Handler.Url);
+        Assert.Equal($"https://{apiHost}/api/auth/me", fixture.Handler.Url);
         Assert.Equal("Bearer " + fixture.Browser.Session, fixture.Handler.Authorization);
         Assert.Equal(siteId, fixture.Handler.SiteId);
         Assert.Equal($"https://{host}/", fixture.Handler.Referrer);

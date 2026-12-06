@@ -51,6 +51,38 @@ public sealed class CredentialHeaderScopeTests
         using var response = await client.GetAsync(destination);
     }
 
+    [Theory]
+    [InlineData("v2.slashlib.me", "v2.slashlib.me", "https://hapi.hentaicdn.org/api/manga/1", true)]
+    [InlineData("v2.slashlib.me", null, "https://hapi.hentaicdn.org/api/auth/oauth/token", true)]
+    [InlineData("v2.slashlib.me", "v2.slashlib.me", "https://api.cdnlibs.org/api/manga/1", false)]
+    [InlineData("mangalib.me", "mangalib.me", "https://hapi.hentaicdn.org/api/manga/1", false)]
+    [InlineData("mangalib.org", "mangalib.me", "https://api.cdnlibs.org/api/manga/1", true)]
+    [InlineData("v2.slashlib.me", "mangalib.me", "https://hapi.hentaicdn.org/api/manga/1", false)]
+    [InlineData("v2.slashlib.me", "mangalib.me", "https://api.cdnlibs.org/api/manga/1", false)]
+    [InlineData("v2.slashlib.me", "v2.shlib.life", "https://hapi.hentaicdn.org/api/manga/1", false)]
+    [InlineData("v2.slashlib.me", "v2.slashlib.me", "https://img3.hentaicdn.org/page.png", false)]
+    [InlineData("v2.slashlib.me", "v2.slashlib.me", "https://v2.shlib.life/api/manga/1", false)]
+    [InlineData("v2.slashlib.me", "v2.slashlib.me", "https://hapi.hentaicdn.org.attacker.example/api/manga/1", false)]
+    [InlineData("v2.slashlib.me", "v2.slashlib.me", "https://hapi.hentaicdn.org:444/api/manga/1", false)]
+    [InlineData("v2.slashlib.me", "v2.slashlib.me", "http://hapi.hentaicdn.org/api/manga/1", false)]
+    [InlineData("v2.slashlib.me", "v2.slashlib.me", "https://user@hapi.hentaicdn.org/api/manga/1", false)]
+    [InlineData("v2.slashlib.me", "v2.slashlib.me", "https://hapi.hentaicdn.org/api-lookalike/file", false)]
+    public async Task LibSocialBearerIsScopedToSelectedSiteRatherThanSharedAcrossBothApis(
+        string bookHost, string sessionHost, string destination, bool expected)
+    {
+        var options = new Options
+        {
+            Url = [$"https://{bookHost}/ru/manga/1--test"],
+            SiteSession = sessionHost == null ? null : new("libsocial", "private-token", sessionHost)
+        };
+        using var client = new HttpClient(new CredentialHeaderScopeHandler(options)
+        {
+            InnerHandler = new Capture(request => Assert.Equal(expected, request.Headers.Authorization != null))
+        });
+        client.DefaultRequestHeaders.Authorization = new("Bearer", "private-token");
+        using var response = await client.GetAsync(destination);
+    }
+
     private sealed class Capture(Action<HttpRequestMessage> inspect) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

@@ -11,6 +11,8 @@ public class SiteRequestPolicyTests
     [InlineData("https://unknown.example", "https://unknown.example", 60)]
     [InlineData("https://sapi.litnet.com", "https://superapi.litnet.com", 60)]
     [InlineData("https://api.cdnlibs.org", "https://ranobelib.me", 60)]
+    [InlineData("https://hapi.hentaicdn.org", "https://v2.slashlib.me", 60)]
+    [InlineData("https://v2.slashlib.me", "https://hapi.hentaicdn.org", 60)]
     [InlineData("https://api.litres.ru", "https://www.litres.ru", 60)]
     public async Task Any429StopsFollowingJobsAndKnownApiPartners(string original, string partner, int seconds)
     {
@@ -31,6 +33,34 @@ public class SiteRequestPolicyTests
         clock.Now += TimeSpan.FromSeconds(seconds);
         using var resumed = await second.GetAsync(partner);
         Assert.Equal(4, sent);
+    }
+
+    [Fact]
+    public async Task SlashLibApiSharesIntervalsWithItsFamilyButNotOtherHosts()
+    {
+        var clock = new Clock();
+        var policy = clock.Policy();
+        var starts = new List<TimeSpan>();
+        // Разные клиенты: проверяется общая политика, а не локальный интервал одного RequestPacer.
+        async Task SendFromNewClient(string host)
+        {
+            using var client = Client(clock, policy, 5, _ => { starts.Add(clock.Now); return Response(200); });
+            using var response = await client.GetAsync("https://" + host);
+        }
+
+        await SendFromNewClient("hapi.hentaicdn.org");
+        await SendFromNewClient("v2.slashlib.me");
+        foreach (var host in new[] { "hapi.hentaicdn.org.unrelated.example", "img.hentaicdn.org", "litnet.com" })
+            await SendFromNewClient(host);
+        await SendFromNewClient("api.cdnlibs.org");
+        Assert.Equal(new[] { 0, 5, 5, 5, 5, 10 }.Select(seconds => TimeSpan.FromSeconds(seconds)), starts);
+
+        using var limiting = Client(clock, policy, 0, _ => Response(429));
+        await Assert.ThrowsAsync<SiteRequestLimitException>(() => limiting.GetAsync("https://hapi.hentaicdn.org"));
+        foreach (var host in new[] { "hapi.hentaicdn.org.unrelated.example", "img.hentaicdn.org", "litnet.com" })
+            await SendFromNewClient(host);
+        using var blocked = Client(clock, policy, 0, _ => throw new InvalidOperationException("HTTP не должен отправляться"));
+        await Assert.ThrowsAsync<SiteRequestLimitException>(() => blocked.GetAsync("https://api.cdnlibs.org"));
     }
 
     [Theory]

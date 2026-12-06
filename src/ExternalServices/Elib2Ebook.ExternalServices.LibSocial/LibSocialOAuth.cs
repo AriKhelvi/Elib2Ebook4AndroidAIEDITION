@@ -22,6 +22,22 @@ public static class LibSocialOAuth
     public const string TokenEndpoint = "https://api.cdnlibs.org/api/auth/oauth/token";
     public static bool Supports(string host) => Hosts.Contains(host);
 
+    // SlashLib перешёл на отдельные API и сервер входа. Адреса подтверждены
+    // официальным frontend v2.shlib.life 07.12.2026; из ответов/зеркал их не принимаем.
+    public static Uri ApiOrigin(string host)
+    {
+        if (!Supports(host)) throw new ArgumentException("Сайт не поддерживает этот способ входа.");
+        return new Uri(host.Equals("v2.slashlib.me", StringComparison.OrdinalIgnoreCase)
+            ? "https://hapi.hentaicdn.org/" : "https://api.cdnlibs.org/");
+    }
+
+    public static Uri AuthOrigin(string host)
+    {
+        if (!Supports(host)) throw new ArgumentException("Сайт не поддерживает этот способ входа.");
+        return new Uri(host.Equals("v2.slashlib.me", StringComparison.OrdinalIgnoreCase)
+            ? "https://auth.hentaicdn.org/" : "https://auth.lib.social/");
+    }
+
     /// <summary>Только API-токен MangaLib общий у .me и .org; правила browser cookies не меняются.</summary>
     public static bool MatchesSession(SiteAuthSession session, Uri site)
     {
@@ -42,7 +58,7 @@ public static class LibSocialOAuth
         var verifier = Base64Url(RandomNumberGenerator.GetBytes(64));
         var state = Base64Url(RandomNumberGenerator.GetBytes(32));
         var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
-        var address = new Uri("https://auth.lib.social/auth/oauth/authorize?scope=&client_id=1&response_type=code&redirect_uri="
+        var address = new Uri(AuthOrigin(host), "auth/oauth/authorize?scope=&client_id=1&response_type=code&redirect_uri="
             + Uri.EscapeDataString(callback.AbsoluteUri) + "&state=" + state + "&code_challenge=" + challenge
             + "&code_challenge_method=S256&prompt=consent&iframe=false");
         return new(address, callback, state, verifier, DateTimeOffset.UtcNow);
@@ -73,7 +89,7 @@ public static class LibSocialOAuth
     public static async Task<string> ExchangeAsync(HttpClient client, LibSocialAuthorizationRequest request, Uri callback, CancellationToken ct)
     {
         var code = ValidateCallback(request, callback);
-        using var message = new HttpRequestMessage(HttpMethod.Post, TokenEndpoint) { Content = JsonContent.Create(new
+        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(ApiOrigin(request.CallbackUri.IdnHost), "api/auth/oauth/token")) { Content = JsonContent.Create(new
         {
             grant_type = "authorization_code", client_id = 1, redirect_uri = request.CallbackUri.AbsoluteUri,
             code_verifier = request.CodeVerifier, code
@@ -96,7 +112,7 @@ public static class LibSocialOAuth
     {
         if (!Supports(host) || string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl))
             throw new InvalidOperationException("Не найден сеанс LibSocial для этого сайта.");
-        var endpoint = new Uri("https://api.cdnlibs.org/api/auth/me");
+        var endpoint = new Uri(ApiOrigin(host), "api/auth/me");
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.Add("Site-Id", host switch { "ranobelib.me" => "3", "hentailib.me" => "4", "v2.slashlib.me" => "2", _ => "1" });

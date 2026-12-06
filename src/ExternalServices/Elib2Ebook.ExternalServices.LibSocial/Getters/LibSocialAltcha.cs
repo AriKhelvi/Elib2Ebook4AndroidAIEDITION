@@ -15,13 +15,16 @@ internal static class LibSocialAltcha
     private static readonly TimeSpan SolveTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(30);
 
-    public static async Task<string> CreatePayloadAsync(BookGetterConfig config, Uri challengeUrl)
+    public static Task<string> CreatePayloadAsync(BookGetterConfig config, Uri challengeUrl)
+        => CreatePayloadForSiteAsync(config, challengeUrl, "ranobelib.me");
+
+    public static async Task<string> CreatePayloadForSiteAsync(BookGetterConfig config, Uri challengeUrl, string siteHost)
     {
         var cancellationToken = config.CancellationToken;
         cancellationToken.ThrowIfCancellationRequested();
         if (challengeUrl == null || !challengeUrl.IsAbsoluteUri ||
             challengeUrl.Scheme != Uri.UriSchemeHttps || challengeUrl.Port != 443 ||
-            !string.Equals(challengeUrl.Host, "auth.lib.social", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(challengeUrl.Host, LibSocialOAuth.AuthOrigin(siteHost).IdnHost, StringComparison.OrdinalIgnoreCase) ||
             !string.IsNullOrEmpty(challengeUrl.UserInfo))
             throw new InvalidOperationException("Недопустимый адрес проверки входа ALTCHA.");
 
