@@ -90,8 +90,8 @@ public abstract class BuilderBase(Options options, ILogger logger)
             fileName = Path.Combine(directory, fileName);
         }
 
-        await using var file = File.OpenWrite(fileName);
         await using var coverStream = cover.GetStream();
+        await using var file = File.Create(fileName);
         await coverStream.CopyToAsync(file);
     }
 }

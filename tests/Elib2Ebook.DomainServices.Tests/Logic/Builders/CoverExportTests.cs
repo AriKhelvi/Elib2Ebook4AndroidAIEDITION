@@ -14,6 +14,27 @@ public sealed class CoverExportTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cover-export-" + Guid.NewGuid().ToString("N"));
     private static readonly byte[] Png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a52kAAAAASUVORK5CYII=");
 
+    [Fact]
+    public async Task ReexportingShorterCoverDoesNotLeaveBytesFromPreviousFile()
+    {
+        var input = Path.Combine(_root, "input");
+        var output = Path.Combine(_root, "output");
+        Directory.CreateDirectory(input);
+        var options = new Options { SavePath = output, BookNamePattern = "{Book.Title}", Cover = true };
+        foreach (var bytes in new[] { Png.Concat(new byte[4096]).ToArray(), Png })
+        {
+            using var book = new Book(new Uri("https://example.test/book/1"))
+            {
+                Title = "Book", Author = new Author("Author"),
+                Chapters = [new Chapter { Title = "Chapter", Content = "<p>Text</p>" }],
+                Cover = await TempFile.Create(new Uri("https://example.test/cover.png"), input, Guid.NewGuid() + ".png", bytes)
+            };
+            await BuilderProvider.Get("fb2", options, NullLogger.Instance).Build(book);
+        }
+
+        Assert.Equal(Png, await File.ReadAllBytesAsync(Path.Combine(output, "Book_cover.png")));
+    }
+
     [Theory]
     [InlineData("epub", false)]
     [InlineData("epub", true)]
