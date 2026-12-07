@@ -13,6 +13,9 @@ public static class ImageFormatExtensions
             ImageFormat.Png => EpubContentType.ImagePng,
             ImageFormat.Jpeg => EpubContentType.ImageJpeg,
             ImageFormat.Svg => EpubContentType.ImageSvg,
+            ImageFormat.Webp => EpubContentType.ImageWebp,
+            ImageFormat.Avif => EpubContentType.ImageAvif,
+            ImageFormat.Jxl => EpubContentType.ImageJxl,
             _ => throw new ArgumentOutOfRangeException(nameof(self), self, null)
         };
     }

@@ -92,6 +92,21 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
             return ImageFormat.Png;
         }
 
+        if (path.EndsWith(".webp", StringComparison.InvariantCultureIgnoreCase))
+        {
+            return ImageFormat.Webp;
+        }
+
+        if (path.EndsWith(".avif", StringComparison.InvariantCultureIgnoreCase))
+        {
+            return ImageFormat.Avif;
+        }
+
+        if (path.EndsWith(".jxl", StringComparison.InvariantCultureIgnoreCase))
+        {
+            return ImageFormat.Jxl;
+        }
+
         return path.EndsWith(".svg", StringComparison.InvariantCultureIgnoreCase) ? ImageFormat.Svg : ImageFormat.Jpeg;
     }
 
