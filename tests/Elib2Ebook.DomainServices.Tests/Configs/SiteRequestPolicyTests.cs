@@ -130,6 +130,34 @@ public class SiteRequestPolicyTests
         Assert.Equal(TimeSpan.FromHours(2), error.RetryAfter);
     }
 
+    [Theory]
+    [InlineData(-300)]
+    [InlineData(300)]
+    public async Task AbsoluteRetryAfterUsesServerClockWhenPhoneClockDiffers(int serverOffsetSeconds)
+    {
+        var clock = new Clock();
+        var policy = clock.Policy();
+        using var limited = Client(clock, policy, 0, _ =>
+        {
+            var response = Response(429);
+            response.Headers.Date = clock.Utc.AddSeconds(serverOffsetSeconds);
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(response.Headers.Date.Value.AddSeconds(60));
+            return response;
+        });
+        var error = await Assert.ThrowsAsync<SiteRequestLimitException>(() => limited.GetAsync("https://clock.example/a"));
+        Assert.Equal(TimeSpan.FromSeconds(60), error.RetryAfter);
+
+        var sent = 0;
+        using var following = Client(clock, policy, 0, _ => { sent++; return Response(200); });
+        clock.Now += TimeSpan.FromSeconds(59);
+        var stillBlocked = await Assert.ThrowsAsync<SiteRequestLimitException>(() => following.GetAsync("https://clock.example/b"));
+        Assert.Equal(TimeSpan.FromSeconds(1), stillBlocked.RetryAfter);
+        Assert.Equal(0, sent);
+        clock.Now += TimeSpan.FromSeconds(1);
+        using var result = await following.GetAsync("https://clock.example/b");
+        Assert.Equal(1, sent);
+    }
+
     [Fact]
     public async Task BoovellFloorSurvivesNewJobsAndExplicitMirrorAndPreservesLongerUserDelay()
     {

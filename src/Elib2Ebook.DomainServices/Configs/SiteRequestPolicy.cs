@@ -120,7 +120,9 @@ public sealed class SiteRequestPolicy
             var retry = response.Headers.RetryAfter;
             // Без указания сервера обычному сайту даём минуту; 30 минут — только
             // прежняя консервативная политика Boovell. Нулевой/прошедший срок не создаёт цикл.
-            var duration = retry?.Delta ?? (retry?.Date is { } date ? date - _utcNow()
+            // HTTP-date относится к часам сервера. Сдвиг часов телефона не должен
+            // сокращать минутную паузу до секунды или растягивать её на часы.
+            var duration = retry?.Delta ?? (retry?.Date is { } date ? date - (response.Headers.Date ?? _utcNow())
                 : boovell ? TimeSpan.FromMinutes(30) : TimeSpan.FromSeconds(60));
             var minimum = scope.Minimum > TimeSpan.Zero ? scope.Minimum : TimeSpan.FromSeconds(1);
             if (duration < minimum) duration = minimum;
