@@ -94,15 +94,18 @@ public sealed class BookEditionServiceTests
         using var fixture = new Fixture();
         var previousData = FileSystem.AppDataDirectory;
         var previousCache = FileSystem.CacheDirectory;
+        var previousPreferences = Preferences.Default;
         using var cancellation = new CancellationTokenSource();
         try
         {
             FileSystem.AppDataDirectory = FileSystem.CacheDirectory = fixture.Root;
+            Preferences.Default = new RateLimitFixture.Preferences();
             EditionServiceFixtureGetter.WaitForCancellation = true;
             var manager = new DownloadManager(null, null, new RateLimitFixture.Platform(), null, new ToastService());
             var service = new BookEditionService(new AppSettings(), manager);
             var lookup = service.FindAsync("https://www.litres.ru/book/123/", cancellation.Token);
-            await EditionServiceFixtureGetter.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Task.WhenAny(EditionServiceFixtureGetter.Started.Task, lookup).WaitAsync(TimeSpan.FromSeconds(3));
+            if (lookup.IsCompleted) await lookup;
 
             manager.CancelForegroundOperations();
 
@@ -115,19 +118,24 @@ public sealed class BookEditionServiceTests
             cancellation.Cancel();
             FileSystem.AppDataDirectory = previousData;
             FileSystem.CacheDirectory = previousCache;
+            Preferences.Default = previousPreferences;
         }
     }
 
     private sealed class Fixture : IDisposable
     {
         private readonly FieldInfo _types = typeof(GetterResolver).GetField("_getterTypes", BindingFlags.NonPublic | BindingFlags.Static)!;
+        private readonly FieldInfo _probes = typeof(GetterResolver).GetField("_probes", BindingFlags.NonPublic | BindingFlags.Static)!;
         private readonly object _previous;
+        private readonly object _previousProbes;
         public string Root { get; } = Directory.CreateTempSubdirectory("e2e-editions-service-").FullName;
 
         public Fixture()
         {
             _previous = _types.GetValue(null);
+            _previousProbes = _probes.GetValue(null);
             _types.SetValue(null, new[] { typeof(EditionServiceFixtureGetter) });
+            _probes.SetValue(null, null);
             EditionServiceFixtureGetter.Editions =
             [
                 new(new("https://www.litres.ru/book/123/"), BookContentKind.Text, "Текст") { IsOriginal = true },
@@ -156,6 +164,7 @@ public sealed class BookEditionServiceTests
         public void Dispose()
         {
             _types.SetValue(null, _previous);
+            _probes.SetValue(null, _previousProbes);
             if (Directory.Exists(Root)) Directory.Delete(Root, true);
         }
 

@@ -209,15 +209,18 @@ public sealed class BookSeriesServiceTests
         using var fixture = new Fixture();
         var previousData = FileSystem.AppDataDirectory;
         var previousCache = FileSystem.CacheDirectory;
+        var previousPreferences = Preferences.Default;
         using var cancellation = new CancellationTokenSource();
         try
         {
             FileSystem.AppDataDirectory = FileSystem.CacheDirectory = fixture.Root;
+            Preferences.Default = new RateLimitFixture.Preferences();
             SeriesServiceFixtureGetter.WaitForCancellation = true;
             var manager = new DownloadManager(null, null, new RateLimitFixture.Platform(), null, new ToastService());
             var service = new BookSeriesService(new AppSettings(), manager);
             var lookup = service.GetAsync("https://series.test/series/1", cancellation.Token);
-            await SeriesServiceFixtureGetter.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Task.WhenAny(SeriesServiceFixtureGetter.Started.Task, lookup).WaitAsync(TimeSpan.FromSeconds(3));
+            if (lookup.IsCompleted) await lookup;
 
             manager.CancelForegroundOperations();
 
@@ -230,6 +233,7 @@ public sealed class BookSeriesServiceTests
             cancellation.Cancel();
             FileSystem.AppDataDirectory = previousData;
             FileSystem.CacheDirectory = previousCache;
+            Preferences.Default = previousPreferences;
         }
     }
 
