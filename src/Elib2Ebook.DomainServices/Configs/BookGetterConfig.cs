@@ -209,6 +209,19 @@ public class BookGetterConfig : IDisposable
     {
         if (_browserSessionState != null) return _browserSessionState;
         var snapshot = BrowserSiteSession.FromSiteAuthSession(Options.SiteSession);
-        return snapshot == null ? null : _browserSessionState = new BrowserSessionState(snapshot, CookieContainer, MirrorRoute is not { TrustCredentials: false });
+        if (snapshot == null) return null;
+        _browserSessionState = new BrowserSessionState(snapshot, CookieContainer, MirrorRoute is not { TrustCredentials: false });
+        // Доверие к зеркалу не расширяет origin браузерного сеанса. Предупреждаем
+        // один раз на задание, но не блокируем публичные страницы и отдельный API.
+        if (MirrorRoute is { TrustCredentials: true } mirror &&
+            HasCredentialsFor(mirror.CanonicalOrigin) && !HasCredentialsFor(mirror.MirrorOrigin))
+            Logger?.LogWarning("Браузерный вход в {Site} не действует на зеркале {Mirror}. " +
+                "Закрытые главы на зеркале могут быть недоступны. Чтобы использовать этот вход на основном сайте, отключите зеркало.",
+                mirror.CanonicalOrigin.IdnHost, mirror.MirrorOrigin.IdnHost);
+        return _browserSessionState;
+
+        bool HasCredentialsFor(Uri origin) => snapshot.Scopes.Any(scope =>
+            SiteMirrorRoute.SameOrigin(new Uri(scope.Origin), origin) &&
+            (!string.IsNullOrEmpty(scope.Cookie) || scope.Headers.Count > 0));
     }
 }

@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Http;
+using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.DomainServices.Tests.Configs;
 
@@ -244,6 +245,103 @@ public sealed class BrowserSiteSessionTests
         using var response = await client.SendAsync(request);
     }
 
+    [Theory]
+    [InlineData("site-cookie", 1)]
+    [InlineData("site-header", 1)]
+    [InlineData("empty-mirror-scope", 1)]
+    [InlineData("mirror-cookie", 0)]
+    [InlineData("mirror-header", 0)]
+    [InlineData("api-only", 0)]
+    [InlineData("untrusted-mirror", 0)]
+    [InlineData("no-mirror", 0)]
+    [InlineData("no-session", 0)]
+    [InlineData("typed-session", 0)]
+    public void TrustedMirrorWarnsOnceOnlyWhenCanonicalBrowserCredentialsCannotBeApplied(string scenario, int warnings)
+    {
+        const string mirrorOrigin = "https://mirror.books.example";
+        var snapshot = Snapshot();
+        if (scenario == "site-header") snapshot = snapshot with
+        {
+            Scopes = [new() { Origin = Site, Headers = new Dictionary<string, string> { ["Authorization"] = "Bearer private-site" } }]
+        };
+        if (scenario == "api-only") snapshot = snapshot with { Scopes = [new() { Origin = Site }, snapshot.Scopes[1]] };
+        if (scenario is "empty-mirror-scope" or "mirror-cookie" or "mirror-header") snapshot = snapshot with
+        {
+            Scopes = [.. snapshot.Scopes, new()
+            {
+                Origin = mirrorOrigin,
+                Cookie = scenario == "mirror-cookie" ? "sid=private-mirror" : null,
+                Headers = scenario == "mirror-header" ? new Dictionary<string, string> { ["Authorization"] = "Bearer private-mirror" } : new Dictionary<string, string>()
+            }]
+        };
+        var options = new Options
+        {
+            Timeout = 20,
+            SiteSession = scenario switch
+            {
+                "no-session" => null,
+                "typed-session" => new("libsocial", "private-api", "books.example"),
+                _ => new(BrowserSiteSession.Kind, snapshot.Serialize(), "books.example")
+            }
+        };
+        var logger = new WarningLogger();
+        var route = scenario == "no-mirror" ? null : new SiteMirrorRoute(new(Site), new(Site), new(mirrorOrigin), scenario != "untrusted-mirror");
+        using var config = BookGetterConfig.GetDefault(options, logger, route, siteRequestPolicy: new SiteRequestPolicy());
+        config.CreateAdditionalClient();
+        config.CreateAdditionalClient();
+        Assert.Equal(warnings, logger.Messages.Count);
+        foreach (var message in logger.Messages)
+        {
+            Assert.Contains("не действует на зеркале", message);
+            Assert.Contains("отключите зеркало", message);
+            Assert.DoesNotContain("private", message);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TrustedMirrorNeverInheritsCanonicalCookieButKeepsItsOwnScopeAndSeparateApi(bool capturedMirror)
+    {
+        const string mirrorOrigin = "https://mirror.books.example";
+        var snapshot = Snapshot();
+        if (capturedMirror) snapshot = snapshot with
+        {
+            Scopes = [.. snapshot.Scopes, new() { Origin = mirrorOrigin, Cookie = "sid=own-mirror-cookie" }]
+        };
+        var options = new Options { SiteSession = new(BrowserSiteSession.Kind, snapshot.Serialize(), "books.example") };
+        var calls = 0;
+        using var client = new HttpClient(new MirrorRoutingHandler(new(new(Site), new(Site), new(mirrorOrigin), true))
+        {
+            InnerHandler = new BrowserSessionHandler(snapshot)
+            {
+                InnerHandler = new CredentialHeaderScopeHandler(options)
+                {
+                    InnerHandler = new Handler(request =>
+                    {
+                        calls++;
+                        if (request.RequestUri == new Uri(mirrorOrigin + "/book"))
+                        {
+                            Assert.Equal(capturedMirror, request.Headers.Contains("Cookie"));
+                            if (capturedMirror) Assert.Equal("sid=own-mirror-cookie", request.Headers.GetValues("Cookie").Single());
+                            Assert.All(BrowserSiteSession.AllowedHeaders, name => Assert.False(request.Headers.Contains(name)));
+                        }
+                        else
+                        {
+                            Assert.Equal(new Uri(Api + "/data"), request.RequestUri);
+                            Assert.False(request.Headers.Contains("Cookie"));
+                            Assert.Equal("Bearer private-api", request.Headers.Authorization.ToString());
+                        }
+                        return new(HttpStatusCode.OK);
+                    })
+                }
+            }
+        });
+        using (await client.GetAsync(Site + "/book")) { }
+        using (await client.GetAsync(Api + "/data")) { }
+        Assert.Equal(2, calls);
+    }
+
     [Fact]
     public async Task MisconfiguredLegacyScopeWithoutBrowserInjectorFailsClosed()
     {
@@ -303,5 +401,16 @@ public sealed class BrowserSiteSessionTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(action(request));
+    }
+
+    private sealed class WarningLogger : ILogger
+    {
+        public List<string> Messages { get; } = [];
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception error, Func<TState, Exception, string> format)
+        {
+            if (level == LogLevel.Warning) Messages.Add(format(state, error));
+        }
     }
 }
