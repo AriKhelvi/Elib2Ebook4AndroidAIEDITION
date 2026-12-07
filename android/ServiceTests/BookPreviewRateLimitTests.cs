@@ -58,6 +58,28 @@ public sealed class BookPreviewRateLimitTests
         Assert.True(options.Additional);
     }
 
+    [Theory]
+    [InlineData(SiteAccessReason.AuthenticationRequired)]
+    [InlineData(SiteAccessReason.AgeConfirmationRequired)]
+    [InlineData(SiteAccessReason.AccessDenied)]
+    public async Task ConfirmedAccessRestrictionDoesNotRepeatDownloadAfterPreview(SiteAccessReason reason)
+    {
+        var options = new Options { Additional = true };
+        using var getter = Create(options, HttpStatusCode.Forbidden);
+        getter.PreviewFailure = new SiteAccessException(reason, "Сайт требует подтверждения доступа");
+
+        var error = await Assert.ThrowsAsync<SiteAccessException>(async () =>
+        {
+            await Preview(getter, options);
+            await getter.Get(new Uri("https://example.test/book"));
+        });
+
+        Assert.Equal(reason, error.Reason);
+        Assert.Equal(1, getter.Calls);
+        Assert.False(options.NoChapters);
+        Assert.True(options.Additional);
+    }
+
     private static Task Preview(GetterBase getter, Options options) => (Task)typeof(BookPipeline)
         .GetMethod("TryPreviewAsync", BindingFlags.NonPublic | BindingFlags.Static)!
         .Invoke(null, [getter, new Uri("https://example.test/book"), options, NullLogger.Instance,

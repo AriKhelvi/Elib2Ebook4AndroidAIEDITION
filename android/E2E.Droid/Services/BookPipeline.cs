@@ -375,6 +375,8 @@ public static class BookPipeline
             onPreview(BookPreview.From(shortBook));
         }
         catch (Exception ex) when (SiteRateLimitScope.IsRateLimited(ex)) { throw; }
+        // Подтверждённое требование входа/возраста не исчезнет при повторе той же карточки.
+        catch (SiteAccessException) { throw; }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             logger.LogDebug("Ошибка необязательной карточки: {ExceptionDump}", ex.ToString());
