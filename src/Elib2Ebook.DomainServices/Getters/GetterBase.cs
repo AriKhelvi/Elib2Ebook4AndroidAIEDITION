@@ -167,15 +167,20 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
                     return;
                 }
 
-                var path = img.Attributes["src"]?.Value ?? img.Attributes["data-src"]?.Value;
+                var path = img.Attributes["src"]?.Value;
+                if (string.IsNullOrWhiteSpace(path)) path = img.Attributes["data-src"]?.Value;
                 if (string.IsNullOrWhiteSpace(path))
                 {
+                    if (required)
+                        throw new InvalidOperationException($"Не получен адрес страницы комикса {t.Item2 + 1}. Неполный комикс не будет сохранён.");
                     toRemove.Add(img);
                     return;
                 }
 
                 if (!Uri.TryCreate(baseUri, path, out var uri))
                 {
+                    if (required)
+                        throw new InvalidOperationException($"Получен некорректный адрес страницы комикса {t.Item2 + 1}. Неполный комикс не будет сохранён.");
                     Config.Logger.LogWarning("Не удалось загрузить изображение: некорректный адрес");
                     toRemove.Add(img);
                     return;

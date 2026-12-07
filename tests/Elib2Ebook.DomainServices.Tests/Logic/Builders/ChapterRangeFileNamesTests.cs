@@ -1,4 +1,5 @@
 using Elib2Ebook.Domain.Book;
+using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Builders;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Getters;
@@ -21,7 +22,14 @@ public sealed class ChapterRangeFileNamesTests : IDisposable
         var options = new Options { SavePath = _directory, BookNamePattern = "{Book.Title}" };
         using var getter = new RangeGetter(new BookGetterConfig(options, null, null, null, NullLogger.Instance));
         using var book = new Book(new Uri("https://example.test/book")) { Title = "Книга", Author = new Author("Автор") };
-        var toc = Enumerable.Range(1, 200).Select(n => new Chapter { Title = "Том 1. Глава " + n, Content = "<p>Текст.</p>" }).ToArray();
+        using var page = format == "cbz"
+            ? await TempFile.Create(new Uri("https://example.test/page.png"), Directory.CreateDirectory(Path.Combine(_directory, "tmp")).FullName, "page.png",
+                Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII="))
+            : null;
+        var toc = Enumerable.Range(1, 200).Select(n => new Chapter
+        {
+            Title = "Том 1. Глава " + n, Content = "<p>Текст.</p>", Images = page == null ? [] : [page]
+        }).ToArray();
         options.Start = 1;
         options.End = 100;
         book.Chapters = getter.Select(toc);

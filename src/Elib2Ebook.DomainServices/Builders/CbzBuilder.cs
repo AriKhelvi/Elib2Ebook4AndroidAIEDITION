@@ -11,11 +11,17 @@ public class CbzBuilder(Options options, ILogger logger) : BuilderBase(options, 
 
     protected override async Task BuildInternal(Book book, string fileName)
     {
+        // Текстовая заглушка может считаться валидной главой, но страницами CBZ она не является.
+        // Проверяем весь выбранный диапазон до замены существующего архива.
+        var chapterPages = (book.Chapters ?? []).Select(chapter => chapter.Images?.ToArray() ?? []).ToArray();
+        if (chapterPages.Length == 0 || chapterPages.Any(images => images.Length == 0))
+            throw new InvalidOperationException("Не получены страницы одной или нескольких глав комикса. Архив CBZ не будет сохранён.");
+
         long pages = 0;
         long bytes = 0;
-        foreach (var chapter in book.Chapters)
+        foreach (var images in chapterPages)
         {
-            foreach (var image in chapter.Images ?? [])
+            foreach (var image in images)
             {
                 pages++;
                 // TempFile.Size читает всю картинку в память; для оценки достаточно метаданных файла.
@@ -39,14 +45,9 @@ public class CbzBuilder(Options options, ILogger logger) : BuilderBase(options, 
         using var archive = ZipFile.Open(fileName, ZipArchiveMode.Create);
 
         var c = 0;
-        foreach (var chapter in book.Chapters)
+        foreach (var images in chapterPages)
         {
-            if (chapter.Images == null)
-            {
-                continue;
-            }
-
-            foreach (var image in chapter.Images)
+            foreach (var image in images)
             {
                 var entry = archive.CreateEntry($"{++c}{image.Extension}", CompressionLevel.Optimal);
                 await using var entryStream = entry.Open();
