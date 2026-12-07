@@ -111,6 +111,84 @@ public sealed class DiagnosticReservationTests : IDisposable
     }
 
     [Fact]
+    public async Task ForegroundCancellationStopsReservedOperationAndReleasesDownloadReservation()
+    {
+        var manager = new DownloadManager(null, null, new RateLimitFixture.Platform(), null, new ToastService());
+        using var cancellation = new CancellationTokenSource();
+        var operation = RunReservedOperation();
+        Assert.True(manager.IsBusy);
+        Assert.False(await manager.StartAsync(Request));
+
+        manager.CancelForegroundOperations();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.False(manager.IsBusy);
+        Assert.True(manager.TryReserveDiagnostics(out var next));
+        next.Dispose();
+
+        async Task RunReservedOperation()
+        {
+            Assert.True(manager.TryReserveDiagnostics(out var reservation));
+            using (reservation)
+            using (manager.KeepServiceAlive("Проверка или поиск", cancellation.Cancel))
+                await Task.Delay(Timeout.Infinite, cancellation.Token);
+        }
+    }
+
+    [Fact]
+    public void DisposedForegroundHoldDoesNotCancelItsSourceOrUnregisterNextOperation()
+    {
+        var manager = new DownloadManager(null, null, new RateLimitFixture.Platform(), null, new ToastService());
+        using var oldCancellation = new CancellationTokenSource();
+        var oldHold = manager.KeepServiceAlive("Старый поиск", oldCancellation.Cancel);
+        oldHold.Dispose();
+        using var nextCancellation = new CancellationTokenSource();
+        using var nextHold = manager.KeepServiceAlive("Новый поиск", nextCancellation.Cancel);
+        oldHold.Dispose();
+
+        manager.CancelForegroundOperations();
+
+        Assert.False(oldCancellation.IsCancellationRequested);
+        Assert.True(nextCancellation.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void BrokenCancellationHandlerDoesNotBlockOtherOperationsOrExposeItsMessage()
+    {
+        var manager = new DownloadManager(null, null, new RateLimitFixture.Platform(), null, new ToastService());
+        using var broken = manager.KeepServiceAlive("Сбой отмены", () => throw new InvalidOperationException("private-token"));
+        using var cancellation = new CancellationTokenSource();
+        using var working = manager.KeepServiceAlive("Работающая отмена", cancellation.Cancel);
+
+        manager.CancelForegroundOperations();
+
+        Assert.True(cancellation.IsCancellationRequested);
+        var log = File.ReadAllText(Path.Combine(FileSystem.AppDataDirectory, "logs", "download.log"));
+        Assert.Contains(nameof(InvalidOperationException), log);
+        Assert.DoesNotContain("private-token", log);
+    }
+
+    [Fact]
+    public void ForegroundCancellationDoesNotCancelOperationStartedByAnotherCancellationHandler()
+    {
+        var manager = new DownloadManager(null, null, new RateLimitFixture.Platform(), null, new ToastService());
+        using var nextCancellation = new CancellationTokenSource();
+        IDisposable nextHold = null;
+        using var oldHold = manager.KeepServiceAlive("Старый поиск", () =>
+            nextHold = manager.KeepServiceAlive("Новый поиск", nextCancellation.Cancel));
+        try
+        {
+            manager.CancelForegroundOperations();
+            Assert.NotNull(nextHold);
+            Assert.False(nextCancellation.IsCancellationRequested);
+
+            manager.CancelForegroundOperations();
+            Assert.True(nextCancellation.IsCancellationRequested);
+        }
+        finally { nextHold?.Dispose(); }
+    }
+
+    [Fact]
     public async Task CancelledWorkerTailBlocksOnlyDiagnosticsAndPreservesQuickDownloadRetry()
     {
         var storage = new PermissionStorage();

@@ -89,6 +89,21 @@ public sealed class DownloadManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task ForegroundCancellationStillCancelsActiveDownload()
+    {
+        var manager = CreateManager();
+        var job = NewJob(manager);
+        var cancellation = (CancellationTokenSource)JobType.GetProperty("Cts")!.GetValue(job)!;
+        var pending = Task.Delay(Timeout.Infinite, cancellation.Token);
+
+        manager.CancelForegroundOperations();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(DownloadState.Cancelled, manager.State);
+        Assert.False(manager.IsRunning);
+    }
+
+    [Fact]
     public async Task CurrentWorkerRemovesStalePreviewsButKeepsSavedBookCovers()
     {
         var manager = CreateManager();

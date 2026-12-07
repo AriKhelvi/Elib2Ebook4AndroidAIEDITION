@@ -178,6 +178,7 @@ public sealed class DownloadManager(
     /// идущая запись в хранилище (см. WriteResultAsync). Меняется только под _sync.
     /// </summary>
     private int _serviceHolds;
+    private readonly HashSet<ServiceHold> _foregroundOperations = [];
 
     /// <summary>1 — обновление интерфейса уже запланировано (см. NotifyChanged).</summary>
     private int _changePending;
@@ -367,14 +368,36 @@ public sealed class DownloadManager(
     /// Держать foreground-сервис, пока не освободят результат (Dispose), — для долгой работы не из очереди
     /// (диагностика в Настройках → Отладка). Считается вместе с удержаниями заданий, поэтому не мешает скачиванию.
     /// </summary>
-    public IDisposable KeepServiceAlive(string text)
+    public IDisposable KeepServiceAlive(string text, Action cancel = null)
     {
         lock (_sync)
         {
             HoldService(text);
+            var hold = new ServiceHold(this, cancel);
+            if (cancel != null) _foregroundOperations.Add(hold);
+            return hold;
         }
+    }
 
-        return new ServiceHold(this);
+    /// <summary>Общая кнопка уведомления и системный таймаут отменяют именно активную фоновую операцию.</summary>
+    public void CancelForegroundOperations()
+    {
+        ServiceHold[] operations;
+        lock (_sync) operations = _foregroundOperations.ToArray();
+        CancelSafely(Cancel);
+        foreach (var operation in operations) CancelSafely(operation.Cancel);
+    }
+
+    private void CancelSafely(Action cancel)
+    {
+        try { cancel(); }
+        catch (ObjectDisposedException) { /* Операция уже завершилась. */ }
+        catch (Exception error)
+        {
+            // Ошибка чужого обработчика токена не должна мешать отмене остальных операций
+            // и немедленной остановке сервиса при системном таймауте.
+            _persistentLog.Append($"Не удалось завершить обработчик отмены фоновой операции: {error.GetType().Name}");
+        }
     }
 
     /// <summary>Взаимно исключает диагностику и скачивание, в том числе пока ожидаются системные разрешения.</summary>
@@ -401,9 +424,16 @@ public sealed class DownloadManager(
         }
     }
 
-    private sealed class ServiceHold(DownloadManager owner) : IDisposable
+    private sealed class ServiceHold(DownloadManager owner, Action cancel) : IDisposable
     {
         private int _released;
+        private Action _cancel = cancel;
+
+        public void Cancel()
+        {
+            var callback = Interlocked.Exchange(ref _cancel, null);
+            callback?.Invoke();
+        }
 
         public void Dispose()
         {
@@ -411,6 +441,8 @@ public sealed class DownloadManager(
             {
                 lock (owner._sync)
                 {
+                    Interlocked.Exchange(ref _cancel, null);
+                    owner._foregroundOperations.Remove(this);
                     owner.ReleaseService();
                 }
             }

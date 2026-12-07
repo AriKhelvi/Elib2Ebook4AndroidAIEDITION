@@ -29,12 +29,13 @@ public sealed class BookEditionService(AppSettings settings, DownloadManager dow
         if (!downloads.TryReserveDiagnostics(out var reservation))
             throw new InvalidOperationException("Дождитесь завершения скачивания или диагностики и повторите поиск версий.");
         using (reservation)
-        using (downloads.KeepServiceAlive("Ищу текстовую и аудиоверсию"))
+        using (var operation = CancellationTokenSource.CreateLinkedTokenSource(token))
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(operation.Token))
+        using (downloads.KeepServiceAlive("Ищу текстовую и аудиоверсию", operation.Cancel))
         {
             var trace = ownerDiagnostics?.Capture;
             var lines = new List<string>();
             var logger = new CallbackLogger(line => { if (lines.Count < 100) lines.Add(line); }, fullTrace: trace);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromMinutes(3));
             var options = new Options
             {
@@ -52,7 +53,7 @@ public sealed class BookEditionService(AppSettings settings, DownloadManager dow
                 logger.LogInformation("Найдено изданий: {Count}. Доступ к полным файлам проверяется при скачивании.", result.Count);
                 return result;
             }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !operation.IsCancellationRequested)
             {
                 throw new TimeoutException("Поиск версий не завершился за три минуты. Повторите позже.");
             }

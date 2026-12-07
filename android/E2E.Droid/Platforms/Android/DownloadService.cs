@@ -151,7 +151,7 @@ public sealed class DownloadService : Service
 
         if (intent?.Action == ActionCancel)
         {
-            MainThread.BeginInvokeOnMainThread(() => MauiProgram.Services?.GetService<Services.DownloadManager>()?.Cancel());
+            MainThread.BeginInvokeOnMainThread(() => MauiProgram.Services?.GetService<Services.DownloadManager>()?.CancelForegroundOperations());
             // Нажали «Отмена» в уведомлении, оставшемся от уже остановленного сервиса, — Android создал
             // сервис заново только ради этого вызова: сразу гасим
             StopIfUnwanted();
@@ -191,7 +191,7 @@ public sealed class DownloadService : Service
     /// <summary>Android 15+: лимит dataSync-сервиса (6 ч в сутки) исчерпан.</summary>
     public override void OnTimeout(int startId, ForegroundService fgsType)
     {
-        MainThread.BeginInvokeOnMainThread(() => MauiProgram.Services?.GetService<Services.DownloadManager>()?.Cancel());
+        MainThread.BeginInvokeOnMainThread(() => MauiProgram.Services?.GetService<Services.DownloadManager>()?.CancelForegroundOperations());
         // Система требует остановиться немедленно — без проверок _wanted
         ForceStop();
     }

@@ -30,12 +30,13 @@ public sealed class BookSeriesService(AppSettings settings, DownloadManager down
         if (!downloads.TryReserveDiagnostics(out var reservation))
             throw new InvalidOperationException("Дождитесь завершения скачивания, диагностики или другого поиска.");
         using (reservation)
-        using (downloads.KeepServiceAlive("Ищу книги серии"))
+        using (var operation = CancellationTokenSource.CreateLinkedTokenSource(token))
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(operation.Token))
+        using (downloads.KeepServiceAlive("Ищу книги серии", operation.Cancel))
         {
             var trace = ownerDiagnostics?.Capture;
             var lines = new List<string>();
             var logger = new CallbackLogger(line => { if (lines.Count < 100) lines.Add(line); }, fullTrace: trace);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromMinutes(3));
             var options = new Options
             {
@@ -48,7 +49,7 @@ public sealed class BookSeriesService(AppSettings settings, DownloadManager down
             };
             trace?.Write("series-lookup", "url=" + url);
             try { return await lookup(options, logger, deadline.Token, trace, null); }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !operation.IsCancellationRequested)
             {
                 throw new TimeoutException("Поиск серии не завершился за три минуты. Неполный список не будет использован.");
             }

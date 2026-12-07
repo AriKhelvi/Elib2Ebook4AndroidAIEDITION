@@ -203,6 +203,36 @@ public sealed class BookSeriesServiceTests
         Assert.Null(form.SelectedSeriesTitle);
     }
 
+    [Fact]
+    public async Task ForegroundNotificationCancelsPublicSeriesLookupWithoutReportingTimeout()
+    {
+        using var fixture = new Fixture();
+        var previousData = FileSystem.AppDataDirectory;
+        var previousCache = FileSystem.CacheDirectory;
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            FileSystem.AppDataDirectory = FileSystem.CacheDirectory = fixture.Root;
+            SeriesServiceFixtureGetter.WaitForCancellation = true;
+            var manager = new DownloadManager(null, null, new RateLimitFixture.Platform(), null, new ToastService());
+            var service = new BookSeriesService(new AppSettings(), manager);
+            var lookup = service.GetAsync("https://series.test/series/1", cancellation.Token);
+            await SeriesServiceFixtureGetter.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            manager.CancelForegroundOperations();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => lookup.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.False(manager.IsBusy);
+            Assert.False(cancellation.IsCancellationRequested);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            FileSystem.AppDataDirectory = previousData;
+            FileSystem.CacheDirectory = previousCache;
+        }
+    }
+
     private static SeriesBook Book(string id, string number = null)
         => new(new($"https://series.test/book/{id}"), "Книга " + id) { NumberLabel = number };
 

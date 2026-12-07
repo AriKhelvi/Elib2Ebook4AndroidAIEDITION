@@ -88,6 +88,36 @@ public sealed class BookEditionServiceTests
         Assert.Empty(Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories));
     }
 
+    [Fact]
+    public async Task ForegroundNotificationCancelsPublicEditionLookupWithoutReportingTimeout()
+    {
+        using var fixture = new Fixture();
+        var previousData = FileSystem.AppDataDirectory;
+        var previousCache = FileSystem.CacheDirectory;
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            FileSystem.AppDataDirectory = FileSystem.CacheDirectory = fixture.Root;
+            EditionServiceFixtureGetter.WaitForCancellation = true;
+            var manager = new DownloadManager(null, null, new RateLimitFixture.Platform(), null, new ToastService());
+            var service = new BookEditionService(new AppSettings(), manager);
+            var lookup = service.FindAsync("https://www.litres.ru/book/123/", cancellation.Token);
+            await EditionServiceFixtureGetter.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            manager.CancelForegroundOperations();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => lookup.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.False(manager.IsBusy);
+            Assert.False(cancellation.IsCancellationRequested);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            FileSystem.AppDataDirectory = previousData;
+            FileSystem.CacheDirectory = previousCache;
+        }
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly FieldInfo _types = typeof(GetterResolver).GetField("_getterTypes", BindingFlags.NonPublic | BindingFlags.Static)!;

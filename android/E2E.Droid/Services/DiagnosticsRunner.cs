@@ -242,7 +242,7 @@ public sealed class DiagnosticsRunner(
             var ct = _cts.Token;
 
             // Тот же foreground-сервис, что у скачивания: свёрнутое приложение Android не остановит
-            var hold = downloads.KeepServiceAlive("Диагностика E2E: запуск…");
+            var hold = downloads.KeepServiceAlive("Диагностика E2E: запуск…", _cts.Cancel);
             started = true;
             Changed?.Invoke();
 
