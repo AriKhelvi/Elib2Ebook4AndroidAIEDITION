@@ -55,7 +55,7 @@ public static class HttpClientExtensions
                 if ((int)response.StatusCode is >= 400 and < 500)
                     return response;
 
-                if (response.StatusCode != HttpStatusCode.OK)
+                if (!response.IsSuccessStatusCode)
                 {
                     if (i == MAX_TRY_COUNT - 1)
                     {
@@ -112,7 +112,7 @@ public static class HttpClientExtensions
                 if ((int)response.StatusCode is >= 400 and < 500)
                     return response;
 
-                if (response.StatusCode != HttpStatusCode.OK)
+                if (!response.IsSuccessStatusCode)
                 {
                     if (i == MAX_TRY_COUNT - 1)
                     {
@@ -165,7 +165,7 @@ public static class HttpClientExtensions
                 if ((int)response.StatusCode is >= 400 and < 500)
                     return response;
 
-                if (response.StatusCode != HttpStatusCode.OK)
+                if (!response.IsSuccessStatusCode)
                 {
                     if (i == MAX_TRY_COUNT - 1)
                     {
