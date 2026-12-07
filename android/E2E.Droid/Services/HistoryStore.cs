@@ -51,15 +51,12 @@ public sealed class HistoryStore
     {
         lock (_sync)
         {
-            var records = Load();
+            var records = Load().ToList();
             records.Insert(0, record);
-            foreach (var old in records.Skip(MaxRecords).ToList())
-            {
-                DeleteCover(old);
-                records.Remove(old);
-            }
-
+            var evicted = records.Skip(MaxRecords).ToList();
+            records = records.Take(MaxRecords).ToList();
             Save(records);
+            foreach (var old in evicted) DeleteCover(old);
         }
 
         Changed?.Invoke();
@@ -69,14 +66,10 @@ public sealed class HistoryStore
     {
         lock (_sync)
         {
-            var records = Load();
-            foreach (var record in records.Where(r => r.Id == id).ToList())
-            {
-                DeleteCover(record);
-                records.Remove(record);
-            }
-
+            var removed = Load().Where(r => r.Id == id).ToList();
+            var records = Load().Where(r => r.Id != id).ToList();
             Save(records);
+            foreach (var record in removed) DeleteCover(record);
         }
 
         Changed?.Invoke();
@@ -87,21 +80,29 @@ public sealed class HistoryStore
     {
         lock (_sync)
         {
-            var records = Load();
+            var records = Load().ToList();
             var record = records.FirstOrDefault(r => r.Id == recordId);
             if (record == null)
             {
                 return;
             }
 
-            record.Files.RemoveAll(f => f.Id == fileId);
-            if (record.Files.Count == 0 && !record.Failed)
+            // Не меняем опубликованную запись, пока новый books.json не записан.
+            // Копируется только изменяемая запись со всеми параметрами повторного скачивания.
+            var updated = JsonSerializer.Deserialize<BookRecord>(JsonSerializer.Serialize(record, JsonOptions), JsonOptions);
+            updated.Files.RemoveAll(f => f.Id == fileId);
+            var removed = updated.Files.Count == 0 && !updated.Failed;
+            if (removed)
             {
-                DeleteCover(record);
                 records.Remove(record);
+            }
+            else
+            {
+                records[records.IndexOf(record)] = updated;
             }
 
             Save(records);
+            if (removed) DeleteCover(record);
         }
 
         Changed?.Invoke();
@@ -111,12 +112,9 @@ public sealed class HistoryStore
     {
         lock (_sync)
         {
-            foreach (var record in Load())
-            {
-                DeleteCover(record);
-            }
-
+            var removed = Load();
             Save([]);
+            foreach (var record in removed) DeleteCover(record);
         }
 
         Changed?.Invoke();
@@ -206,10 +204,17 @@ public sealed class HistoryStore
 
     private void Save(List<BookRecord> records)
     {
-        _records = records;
         var tmp = _path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(records, JsonOptions));
-        File.Move(tmp, _path, true);
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(records, JsonOptions));
+            File.Move(tmp, _path, true);
+            _records = records;
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* Сохраняем исходную ошибку записи. */ }
+        }
     }
 
     private static void DeleteCover(BookRecord record)

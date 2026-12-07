@@ -75,6 +75,92 @@ public sealed class HistoryStoreFailedCleanupTests : IDisposable
         Assert.Equal(completed.Id, Assert.Single(new HistoryStore().Records).Id);
     }
 
+    [Theory]
+    [InlineData("add")]
+    [InlineData("remove")]
+    [InlineData("remove-file")]
+    [InlineData("clear")]
+    [InlineData("remove-failed")]
+    public void FailedWritePreservesPublishedRecordsFilesAndCoversUntilSuccessfulRetry(string operation)
+    {
+        var history = new HistoryStore();
+        var successful = Record("success", null, withFile: true);
+        var failed = Record("failed", "Ошибка скачивания", withFile: true);
+        var added = Record("new", null, withFile: true);
+        history.Add(successful);
+        history.Add(failed);
+        var before = File.ReadAllBytes(Path.Combine(_root, "books.json"));
+        var changes = 0;
+        history.Changed += () => changes++;
+
+        // Запись временного файла гарантированно невозможна, как при заполненном/недоступном диске.
+        var blockedPath = Path.Combine(_root, "books.json.tmp");
+        Directory.CreateDirectory(blockedPath);
+        var error = Xunit.Record.Exception(Apply);
+
+        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+        Assert.Equal(0, changes);
+        Assert.Equal(before, File.ReadAllBytes(Path.Combine(_root, "books.json")));
+        Assert.Equal(new[] { failed.Id, successful.Id }, history.Records.Select(record => record.Id));
+        Assert.Equal(new[] { failed.Id, successful.Id }, new HistoryStore().Records.Select(record => record.Id));
+        Assert.Same(successful, history.Get(successful.Id));
+        Assert.Single(successful.Files);
+        Assert.True(File.Exists(successful.CoverPath));
+        Assert.True(File.Exists(failed.CoverPath));
+
+        Directory.Delete(blockedPath);
+        Apply();
+
+        Assert.Equal(1, changes);
+        Assert.Equal(history.Records.Select(record => record.Id), new HistoryStore().Records.Select(record => record.Id));
+        Assert.Equal(operation is "add" or "remove-failed", File.Exists(successful.CoverPath));
+        Assert.Equal(operation != "clear", File.Exists(failed.CoverPath));
+        Assert.True(File.Exists(successful.Files.Single().Uri));
+        Assert.True(File.Exists(failed.Files.Single().Uri));
+
+        void Apply()
+        {
+            switch (operation)
+            {
+                case "add": history.Add(added); break;
+                case "remove": history.Remove(successful.Id); break;
+                case "remove-file": history.RemoveFile(successful.Id, successful.Files.Single().Id); break;
+                case "clear": history.Clear(); break;
+                case "remove-failed": history.RemoveFailed(); break;
+                default: throw new ArgumentOutOfRangeException(nameof(operation));
+            }
+        }
+    }
+
+    [Fact]
+    public void EvictedCoverIsDeletedOnlyAfterNewHistoryWasSaved()
+    {
+        var oldest = Record("oldest", null, withFile: true);
+        var records = Enumerable.Range(0, 299).Select(index => new BookRecord { Id = "existing-" + index }).Append(oldest).ToList();
+        File.WriteAllText(Path.Combine(_root, "books.json"), System.Text.Json.JsonSerializer.Serialize(records));
+        var history = new HistoryStore();
+        var added = Record("new", null, withFile: true);
+        var blockedPath = Path.Combine(_root, "books.json.tmp");
+        Directory.CreateDirectory(blockedPath);
+
+        var error = Xunit.Record.Exception(() => history.Add(added));
+
+        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+        Assert.Equal(300, history.Records.Count);
+        Assert.Equal(oldest.Id, history.Records.Last().Id);
+        Assert.True(File.Exists(oldest.CoverPath));
+
+        Directory.Delete(blockedPath);
+        history.Add(added);
+
+        Assert.Equal(300, history.Records.Count);
+        Assert.Equal(added.Id, history.Records.First().Id);
+        Assert.Null(history.Get(oldest.Id));
+        Assert.DoesNotContain(new HistoryStore().Records, record => record.Id == oldest.Id);
+        Assert.False(File.Exists(oldest.CoverPath));
+        Assert.True(File.Exists(oldest.Files.Single().Uri));
+    }
+
     private BookRecord Record(string id, string error, bool withFile)
     {
         var cover = Path.Combine(_root, id + ".jpg");
