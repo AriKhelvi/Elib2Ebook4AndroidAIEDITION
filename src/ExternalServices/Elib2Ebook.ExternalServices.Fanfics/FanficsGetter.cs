@@ -34,18 +34,23 @@ public sealed class FanficsGetter(BookGetterConfig config) : GetterBase(config)
     {
         var id = GetId(url);
         _bookUrl = new Uri(SystemUrl, "fic" + id);
+        if (Regex.IsMatch(url.AbsolutePath, @"^/fic[1-9]\d*/audio(?:/|$)", RegexOptions.IgnoreCase))
+            throw new NotSupportedException($"Скачивание аудиокниг Fanfics.me пока не поддерживается. Для текстовой книги используйте {_bookUrl}.");
         Config.CancellationToken.ThrowIfCancellationRequested();
         if (_card == null || _cardId != id)
         {
             _card = await Config.Client.GetHtmlDocWithTriesAsync(_bookUrl);
             _cardId = id;
         }
-        var heading = _card.QuerySelector(".FicHead h1")?.CloneNode(true);
+        var cardHeader = _card.QuerySelector(".FicHead");
+        var heading = cardHeader?.QuerySelector("h1")?.CloneNode(true);
         heading?.RemoveNodes("span");
         var title = heading?.GetText()?.Trim();
         if (string.IsNullOrWhiteSpace(title)) throw Invalid("не вернул карточку книги; возможно, требуется вход или проверка сайта");
 
-        var rows = _card.QuerySelectorAll(".FicHead_withcover .tr");
+        // У книг без обложки (например, fic42488) строки находятся прямо в FicHead.
+        // Ограничиваем поиск первой карточкой, чтобы не взять автора из рекомендаций.
+        var rows = cardHeader.QuerySelectorAll(".tr");
         var authorRow = rows.FirstOrDefault(row => row.QuerySelector(".title")?.GetText().Trim() == "Автор:");
         var translatorRow = rows.FirstOrDefault(row => row.QuerySelector(".title")?.GetText().Trim() == "Переводчик:");
         var authors = (authorRow ?? translatorRow)?.QuerySelectorAll(".content a.user")
@@ -101,8 +106,12 @@ public sealed class FanficsGetter(BookGetterConfig config) : GetterBase(config)
     private List<Entry> ParseToc(HtmlDocument card, string id)
     {
         var entries = new List<Entry>();
-        foreach (var link in card.QuerySelectorAll(".FicContentsChapterName a[href]"))
+        foreach (var row in card.QuerySelectorAll(".FicContentsChapterName"))
         {
+            // Ссылка «слушать» вложена в .af_load перед названием. Она не является главой.
+            var links = row.ChildNodes.Where(node => node.Name == "a" && node.Attributes["href"] != null).ToList();
+            if (links.Count != 1) throw Invalid("не вернул однозначный адрес текстовой главы");
+            var link = links[0];
             if (!Uri.TryCreate(SystemUrl, WebUtility.HtmlDecode(link.GetAttributeValue("href", "")), out var address)
                 || address.Host != SystemUrl.Host || address.AbsolutePath != "/read.php")
                 throw Invalid("вернул неизвестный адрес главы");

@@ -38,6 +38,97 @@ public sealed class FanficsGetterTests : IDisposable
 
     [Theory]
     [InlineData("fb2", false)]
+    [InlineData("epub", false)]
+    [InlineData("fb2", true)]
+    [InlineData("epub", true)]
+    public async Task CardWithoutCoverKeepsAuthorAndTextInFinishedBook(string format, bool translation)
+    {
+        // fic42488: строки автора находятся прямо в FicHead, обёртки FicHead_withcover нет.
+        var card = Card.Replace("<div class=\"FicHead_withcover\">", "")
+            .Replace("</a></div></div></div>", "</a></div></div>");
+        if (translation)
+            card = card.Replace("Автор:", "Переводчик:")
+                + "<table id='translation_info'><tr><td class='first'>Автор:</td><td class='second'>Автор оригинала</td></tr></table>";
+        // Метаданные другой карточки/комментария не должны заменять автора основной книги.
+        card += "<div class='FicHead'><div class='tr'><div class='title'>Автор:</div><div class='content'><a class='user' href='/user99'>Посторонний</a></div></div></div>";
+        var options = new Options { NoImage = true, Start = 2, End = 2, SavePath = _directory, BookNamePattern = "{Book.Title}", Format = [format] };
+        var requests = new List<string>();
+        using var config = AfAuditSupport.Config(Handler(requests, card: card), options);
+        using var getter = new FanficsGetter(config);
+        using var book = await getter.Get(new Uri("https://fanfics.me/read.php?id=123"));
+        Assert.Equal(translation ? "Автор оригинала" : "Автор", book.Author.Name);
+        Assert.Empty(book.CoAuthors);
+        Assert.Equal("Вторая", Assert.Single(book.Chapters).Title);
+        BuilderBase builder = format == "fb2" ? new Fb2Builder(options, NullLogger.Instance) : new EpubBuilder(options, NullLogger.Instance);
+        await builder.Build(book);
+        var file = Assert.Single(Directory.GetFiles(_directory, "*." + format));
+        if (format == "fb2")
+            Assert.Contains("Вторая глава.", XDocument.Load(file).Root!.Value);
+        else
+        {
+            using var archive = ZipFile.OpenRead(file);
+            var html = string.Join("\n", archive.Entries.Where(entry => entry.Name.EndsWith(".html") || entry.Name.EndsWith(".xhtml")).Select(entry =>
+            {
+                using var reader = new StreamReader(entry.Open());
+                return reader.ReadToEnd();
+            }));
+            Assert.Contains("Вторая глава.", html);
+        }
+        Assert.Equal(["/fic123", "/read.php?id=123&chapter=1"], requests);
+    }
+
+    [Fact]
+    public async Task MissingAuthorCannotBeTakenFromAnotherCard()
+    {
+        var card = Card.Replace("Автор:", "Бета:")
+            + "<div class='FicHead'><div class='tr'><div class='title'>Автор:</div><div class='content'><a class='user' href='/user99'>Посторонний</a></div></div></div>";
+        var requests = new List<string>();
+        using var config = AfAuditSupport.Config(Handler(requests, card: card), new Options { NoImage = true });
+        using var getter = new FanficsGetter(config);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(new Uri("https://fanfics.me/fic123")));
+        Assert.Contains("не вернул автора", error.Message);
+        Assert.Single(requests);
+    }
+
+    [Fact]
+    public async Task AudioLinkExplainsUnsupportedFormatWithoutDownloadingTextInstead()
+    {
+        var requests = new List<string>();
+        using var config = AfAuditSupport.Config(Handler(requests), new Options { NoImage = true });
+        using var getter = new FanficsGetter(config);
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => getter.Get(new Uri("https://fanfics.me/fic123/audio")));
+        Assert.Contains("аудиокниг", error.Message);
+        Assert.Contains("https://fanfics.me/fic123", error.Message);
+        Assert.Empty(requests);
+    }
+
+    [Fact]
+    public async Task AudioButtonsInTextTocDoNotBecomeChaptersOrNetworkRequests()
+    {
+        var card = Card.Replace("<div class=\"FicContentsChapterName\">", "<div class=\"FicContentsChapterName\"><div class='af_load'><a href='/fic123/audio'><img src='/play_audio.png'></a></div>");
+        var requests = new List<string>();
+        using var config = AfAuditSupport.Config(Handler(requests, card: card), new Options { NoImage = true });
+        using var getter = new FanficsGetter(config);
+        using var book = await getter.Get(new Uri("https://fanfics.me/fic123"));
+        Assert.Equal(["Первая", "Вторая"], book.Chapters.Select(chapter => chapter.Title));
+        Assert.Equal(["/fic123", "/read.php?id=123&chapter=0", "/read.php?id=123&chapter=1"], requests);
+    }
+
+    [Theory]
+    [InlineData("<div class='af_load'><a href='/fic123/audio'>Слушать</a></div>")]
+    [InlineData("<a href='/read.php?id=123&amp;chapter=2'>Третья</a><a href='/read.php?id=123&amp;chapter=3'>Четвёртая</a>")]
+    public async Task IncompleteTextTocRowCannotBeSilentlySkipped(string row)
+    {
+        var requests = new List<string>();
+        using var config = AfAuditSupport.Config(Handler(requests, card: Card + "<div class='FicContentsChapterName'>" + row + "</div>"), new Options { NoImage = true });
+        using var getter = new FanficsGetter(config);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(new Uri("https://fanfics.me/fic123")));
+        Assert.Contains("адрес текстовой главы", error.Message);
+        Assert.Single(requests);
+    }
+
+    [Theory]
+    [InlineData("fb2", false)]
     [InlineData("fb2", true)]
     [InlineData("epub", false)]
     [InlineData("epub", true)]
