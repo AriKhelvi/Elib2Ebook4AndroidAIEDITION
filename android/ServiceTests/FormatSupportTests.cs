@@ -23,6 +23,7 @@ public sealed class FormatSupportTests
     [InlineData("https://mangamammy.ru/book/example")]
     [InlineData("https://manga.ovh/content/v-temnote")]
     [InlineData("https://v1.manga.ovh/content/v-temnote")]
+    [InlineData("https://inkstory.net/content/sousou-no-frieren")]
     [InlineData("https://readmanga.live/example")]
     [InlineData("https://remanga.org/manga/rma-new-student-at-the-academy-is-a-hidden-disciple-of-the-legendary-school/main")]
     [InlineData("https://www.topotoon.ru/comics/volk-alberto-besplatnye-komiksy-142533/")]

@@ -41,6 +41,7 @@ public static class FormatSupport
         "mangamammy.ru",
         "manga.ovh",
         "v1.manga.ovh",
+        "inkstory.net",
         "readmanga.live",
         "remanga.org"
     };

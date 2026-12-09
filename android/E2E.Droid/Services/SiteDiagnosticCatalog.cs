@@ -16,7 +16,7 @@ public sealed record SiteDiagnosticCase(
 /// </summary>
 public static class SiteDiagnosticCatalog
 {
-    public const string Version = "2026-12-05.1";
+    public const string Version = "2026-12-09.1";
     private const string NoExample = "Подтверждённый адрес отдельной книги пока не найден; проверка скачивания пропущена.";
     private const string WholeBook = "Загрузчик может получить файл или текст всей книги до выделения первой главы; действует общий таймаут случая.";
     private const string TokenRequired = "Загрузчик требует личный token ещё до получения книги; этот сценарий запускается без входа.";
@@ -89,7 +89,7 @@ public static class SiteDiagnosticCatalog
         Sample("prodaman.ru", "https://prodaman.ru/Anastasia-Klimova/books/Vsego-lish-18", WholeBook),
         Missing("ранобэ.рф"),
         Sample("ranobehub.org", "https://ranobehub.org/ranobe/947-alya-san-who-sits-besides-me-and-sometimes-murmurs-aff", "Первая часть состоит из иллюстраций; проверяется следующая текстовая глава через публичный читательский API.", startChapter: 2),
-        Sample("manga.ovh", "https://v1.manga.ovh/content/v-temnote", ImagesOnly, "Найденный пример находится на поддомене v1.manga.ovh; текущий загрузчик его не распознаёт.", images: true),
+        Sample("inkstory.net", "https://inkstory.net/content/sousou-no-frieren", ImagesOnly + " Проверяется первая доступная глава нового сайта InkStory; доступ к закрытым главам не подтверждается.", images: true),
         Missing("novel.ovh"),
         Sample("ranobes.com", "https://ranobes.com/ranobe/177387-mother-of-learning.html"),
         Missing("readmanga.live", images: true),

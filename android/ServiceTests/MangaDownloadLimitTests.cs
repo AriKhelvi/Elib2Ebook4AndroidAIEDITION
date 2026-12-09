@@ -104,6 +104,7 @@ public sealed class MangaDownloadLimitTests
     [InlineData("https://www.topotoon.ru/comics/example-123/")]
     [InlineData("https://mangamammy.ru/manga/example")]
     [InlineData("https://manga.ovh/content/example")]
+    [InlineData("https://inkstory.net/content/sousou-no-frieren")]
     [InlineData("https://remanga.org/manga/example")]
     [InlineData("https://readmanga.live/example")]
     public void AllChapterBasedComicSitesEnforceLimit(string url)

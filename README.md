@@ -101,7 +101,7 @@ https://litmir.me/
 https://litnet.com/
 https://litres.ru/
 https://litsovet.ru/
-https://manga.ovh/
+https://inkstory.net/
 https://mangalib.me/
 https://mangalib.org/
 https://mangamammy.ru/
