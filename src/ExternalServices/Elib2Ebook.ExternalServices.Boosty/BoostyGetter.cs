@@ -119,7 +119,9 @@ public class BoostyGetter(BookGetterConfig config) : GetterBase(config)
         return new Book(url)
         {
             Title = first.Title, Author = GetAuthor(source, SystemUrl.MakeRelativeUri(author)),
-            Annotation = source.QuerySelector("meta[property='og:description']")?.GetAttributeValue("content", null),
+            // og:description у поста — автоматический отрывок его текста (иногда весь пост).
+            // Как аннотация он повторно показывается читалками перед основной главой.
+            // Сам текст и его законные повторения сохраняются только в Chapters.
             Cover = await GetCover(source, url), Chapters = chapters
         };
     }
