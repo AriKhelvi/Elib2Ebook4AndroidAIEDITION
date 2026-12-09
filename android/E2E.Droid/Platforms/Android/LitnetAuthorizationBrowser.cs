@@ -240,18 +240,19 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
             }
             string session;
             var generation = _navigationGeneration;
+            var socialHost = _capture.Mirror?.CanonicalOrigin.IdnHost ?? _capture.Origin.IdnHost;
             if (_capture.Source == BrowserSessionSource.LibSocialToken)
             {
                 // Vue завершает callback через router.push без новой загрузки WebView.
                 // _currentUri подтверждает загруженный origin, а текущий путь берём из native.Url и JS location.
                 if (_web.Handler?.PlatformView is not global::Android.Webkit.WebView socialWeb
                     || !Uri.TryCreate(socialWeb.Url, UriKind.Absolute, out var socialPage)
-                    || !LibSocialBrowserSession.CanCapturePage(socialPage, _capture.Origin.IdnHost))
+                    || !LibSocialBrowserSession.CanCapturePage(socialPage, socialHost, _capture.Mirror))
                 {
                     _notice.Text = "Завершите вход SocialLIB и вернитесь на страницу выбранного сайта. Затем нажмите «Перехватить токен».";
                     return;
                 }
-                var raw = await _web.EvaluateJavaScriptAsync(LibSocialBrowserSession.CreateCaptureScript(_capture.Origin.IdnHost));
+                var raw = await _web.EvaluateJavaScriptAsync(LibSocialBrowserSession.CreateCaptureScript(socialHost, _capture.Mirror));
                 session = LibSocialBrowserSession.ParseCaptureResult(raw);
             }
             else if (_capture.Source == BrowserSessionSource.StrokiToken)
@@ -278,7 +279,7 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
                 || _web.Handler?.PlatformView is not global::Android.Webkit.WebView currentWeb
                 || !Uri.TryCreate(currentWeb.Url, UriKind.Absolute, out var current) || !_capture.Matches(current)) return;
             if (_capture.Source == BrowserSessionSource.LibSocialToken
-                && !LibSocialBrowserSession.CanCapturePage(current, _capture.Origin.IdnHost)) return;
+                && !LibSocialBrowserSession.CanCapturePage(current, socialHost, _capture.Mirror)) return;
             _completion.TrySetResult(new(null, session));
         }
 

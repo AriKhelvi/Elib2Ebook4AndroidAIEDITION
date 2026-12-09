@@ -10,14 +10,32 @@ const origin = 'https://ranobelib.me';
 const script = template.replace('__EXPECTED_ORIGIN__', JSON.stringify(origin));
 const invalid = '__E2E_LIBSOCIAL_INVALID_SESSION__';
 
-function browser(value, pageOrigin = origin, pathname = '/ru/123--book') {
+function browser(value, pageOrigin = origin, pathname = '/ru/123--book', expectedOrigin = origin) {
     const state = { value, reads: [] };
-    state.run = () => vm.runInNewContext(script, {
+    state.run = () => vm.runInNewContext(template.replace('__EXPECTED_ORIGIN__', JSON.stringify(expectedOrigin)), {
         location: { origin: pageOrigin, pathname }, TextEncoder,
         localStorage: { getItem: key => { state.reads.push(key); return state.value; } }
     }, { timeout: 1000 });
     return state;
 }
+
+test('выбранное зеркало читает собственный сеанс, но не storage основного адреса, IdP и другого зеркала', () => {
+    const mirror = 'https://v2.shlib.life';
+    const value = '{"token":{"access_token":"synthetic-mirror-token"}}';
+    const selected = browser(value, mirror, '/ru', mirror);
+    assert.equal(selected.run(), 'synthetic-mirror-token');
+    assert.deepEqual(selected.reads, ['auth']);
+    for (const [pageOrigin, pathname] of [
+        ['https://v2.slashlib.me', '/ru'], ['https://auth.hentaicdn.org', '/'],
+        ['https://other-mirror.example', '/ru'], [mirror + ':8443', '/ru'],
+        [mirror + '.evil.example', '/ru'], [mirror, '/ru/front/auth/oauth/callback'],
+        [mirror, '/ru/front/%61uth/oauth/callback']
+    ]) {
+        const state = browser(value, pageOrigin, pathname, mirror);
+        assert.equal(state.run(), null);
+        assert.deepEqual(state.reads, []);
+    }
+});
 
 test('захват читает только текущий auth.token.access_token; logout и смена аккаунта не используют старый токен', () => {
     const state = browser(JSON.stringify({ token: { access_token: 'first-private-token', refresh_token: 'unused' }, auth: { id: 1 } }));

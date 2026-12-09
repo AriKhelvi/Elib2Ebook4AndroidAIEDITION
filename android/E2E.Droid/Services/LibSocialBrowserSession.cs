@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Elib2Ebook.ExternalServices.LibSocial;
+using Elib2Ebook.DomainServices.Configs;
 
 namespace E2E.Droid.Services;
 
@@ -41,24 +42,21 @@ public static class LibSocialBrowserSession
         })()
         """;
 
-    public static Uri StartUri(string host)
+    public static Uri StartUri(string host, SiteMirrorRoute mirror = null)
+        => new(CaptureOrigin(host, mirror), "/ru/front/auth");
+
+    public static string CreateCaptureScript(string host, SiteMirrorRoute mirror = null)
     {
-        ValidateHost(host);
-        return new Uri($"https://{host}/ru/front/auth");
+        var origin = CaptureOrigin(host, mirror);
+        return CaptureScriptTemplate.Replace(OriginPlaceholder, JsonSerializer.Serialize(origin.GetLeftPart(UriPartial.Authority)), StringComparison.Ordinal);
     }
 
-    public static string CreateCaptureScript(string host)
+    public static bool CanCapturePage(Uri uri, string host, SiteMirrorRoute mirror = null)
     {
-        ValidateHost(host);
-        return CaptureScriptTemplate.Replace(OriginPlaceholder, JsonSerializer.Serialize("https://" + host), StringComparison.Ordinal);
-    }
-
-    public static bool CanCapturePage(Uri uri, string host)
-    {
-        if (!IsSupportedHost(host) || uri is not { IsAbsoluteUri: true, Scheme: "https", IsDefaultPort: true }
-            || uri.UserInfo.Length != 0 || uri.IdnHost != host) return false;
+        if (uri is not { IsAbsoluteUri: true, Scheme: "https" } || uri.UserInfo.Length != 0) return false;
         try
         {
+            if (!SiteMirrorRoute.SameOrigin(uri, CaptureOrigin(host, mirror))) return false;
             var path = Uri.UnescapeDataString(uri.AbsolutePath).TrimEnd('/');
             return !path.Equals("/ru/front/auth", StringComparison.OrdinalIgnoreCase)
                 && !path.StartsWith("/ru/front/auth/", StringComparison.OrdinalIgnoreCase)
@@ -66,6 +64,7 @@ public static class LibSocialBrowserSession
                 && !path.StartsWith("/auth/", StringComparison.OrdinalIgnoreCase);
         }
         catch (UriFormatException) { return false; }
+        catch (InvalidOperationException) { return false; }
     }
 
     /// <summary>MAUI может вернуть строку напрямую либо как JSON-строку. Ни одно ошибочное значение не включается в исключение.</summary>
@@ -99,6 +98,18 @@ public static class LibSocialBrowserSession
         // Только точные канонические домены; URL, userinfo, порт, путь и произвольное зеркало здесь недопустимы.
         if (!IsSupportedHost(host))
             throw new InvalidOperationException("Этот адрес не поддерживает браузерный вход LibSocial.");
+    }
+    private static Uri CaptureOrigin(string host, SiteMirrorRoute mirror)
+    {
+        ValidateHost(host);
+        var origin = new Uri("https://" + host);
+        if (mirror == null) return origin;
+        if (!mirror.TrustCredentials)
+            throw new InvalidOperationException("Для входа через выбранное зеркало включите «Разрешить вход на зеркало» в разделе «Зеркала сайтов» или отключите зеркало.");
+        if (!SiteMirrorRoute.SameOrigin(mirror.CanonicalOrigin, origin))
+            throw new InvalidOperationException("Выбранное зеркало относится к другому сайту. Проверьте раздел «Зеркала сайтов».");
+        // Только точный адрес явно выбранного доверенного зеркала. Список сайтов/API не расширяется.
+        return mirror.MirrorOrigin;
     }
     private static bool IsSupportedHost(string host)
         => !string.IsNullOrEmpty(host) && host == host.ToLowerInvariant() && LibSocialOAuth.Supports(host);

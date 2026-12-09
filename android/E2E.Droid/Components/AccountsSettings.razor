@@ -66,6 +66,12 @@
                     {
                         <button type="button" class="btn btn-tonal" disabled="@_browserBusy" @onclick="SignInThroughSite"><Icon Name="globe" Size="18" />@(_browserBusy ? "Открыт браузер…" : "Открыть сайт во встроенном браузере")</button>
                         <p class="card-note">1. Войдите на сайте. 2. Нажмите «Перехватить токен» вверху браузера. Приложение сохранит сеанс; пароль из формы не считывается. Доступ к книге проверяется при скачивании.</p>
+                        @if (AccountAuth.GetBrowserMirror(EditingHost) is { } mirror)
+                        {
+                            <p class="card-note">@(mirror.TrustCredentials
+                                ? $"Вход откроется на выбранном зеркале {mirror.MirrorOrigin.Authority}. После входа оставайтесь на этом адресе и нажмите «Перехватить токен»."
+                                : $"Выбрано зеркало {mirror.MirrorOrigin.Authority}. Для входа сначала включите «Разрешить вход на зеркало» в разделе «Зеркала сайтов».")</p>
+                        }
                         @if (_editSession == null)
                         {
                             <button type="button" class="btn btn-text" disabled="@_browserBusy" @onclick="() => _manualCredentials = !_manualCredentials">@(_manualCredentials ? "Скрыть ручной ввод" : "Ввести данные вручную")</button>

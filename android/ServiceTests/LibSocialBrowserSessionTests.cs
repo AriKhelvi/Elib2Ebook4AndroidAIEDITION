@@ -1,10 +1,51 @@
 using System.Text.Json;
 using E2E.Droid.Services;
+using Elib2Ebook.DomainServices.Configs;
 
 namespace ServiceTests;
 
 public sealed class LibSocialBrowserSessionTests
 {
+    private static SiteMirrorRoute SlashMirror(bool trusted = true) => new(new("https://v2.slashlib.me"),
+        new("https://v2.slashlib.me"), new("https://v2.shlib.life"), trusted);
+
+    [Fact]
+    public void TrustedMirrorUsesItsOwnLoginPageAndExactOriginInCaptureScript()
+    {
+        var mirror = SlashMirror();
+        Assert.Equal("https://v2.shlib.life/ru/front/auth", LibSocialBrowserSession.StartUri("v2.slashlib.me", mirror).AbsoluteUri);
+        var script = LibSocialBrowserSession.CreateCaptureScript("v2.slashlib.me", mirror);
+        Assert.Contains("location.origin !== " + JsonSerializer.Serialize("https://v2.shlib.life"), script);
+        Assert.DoesNotContain("v2.slashlib.me", script);
+        Assert.Contains("localStorage.getItem('auth')", script);
+    }
+
+    [Theory]
+    [InlineData("https://v2.shlib.life/ru", true)]
+    [InlineData("https://v2.shlib.life:443/ru", true)]
+    [InlineData("https://v2.slashlib.me/ru", false)]
+    [InlineData("https://auth.hentaicdn.org/", false)]
+    [InlineData("https://v2.shlib.life/ru/front/auth/oauth/callback?code=private", false)]
+    [InlineData("https://v2.shlib.life/ru/front/%61uth/oauth/callback", false)]
+    [InlineData("https://v2.shlib.life.evil.example/ru", false)]
+    [InlineData("https://other-mirror.example/ru", false)]
+    [InlineData("https://v2.shlib.life:8443/ru", false)]
+    [InlineData("https://reader@v2.shlib.life/ru", false)]
+    [InlineData("http://v2.shlib.life/ru", false)]
+    public void MirrorCaptureNeverAcceptsCanonicalOtherMirrorIdentityProviderOrCallback(string address, bool allowed)
+        => Assert.Equal(allowed, LibSocialBrowserSession.CanCapturePage(new(address), "v2.slashlib.me", SlashMirror()));
+
+    [Theory]
+    [InlineData("v2.slashlib.me", false)]
+    [InlineData("mangalib.me", true)]
+    public void UntrustedOrDifferentSiteMirrorNeverOpensOrCaptures(string host, bool trusted)
+    {
+        var mirror = SlashMirror(trusted);
+        Assert.Throws<InvalidOperationException>(() => LibSocialBrowserSession.StartUri(host, mirror));
+        Assert.Throws<InvalidOperationException>(() => LibSocialBrowserSession.CreateCaptureScript(host, mirror));
+        Assert.False(LibSocialBrowserSession.CanCapturePage(new("https://v2.shlib.life/"), host, mirror));
+    }
+
     [Theory]
     [InlineData("ranobelib.me")]
     [InlineData("mangalib.me")]

@@ -25,14 +25,16 @@ public enum BrowserSessionSource { LitresSid, YandexCookies, StrokiToken, Boosty
 public sealed record BrowserSessionRequest(string Title, Uri Origin, BrowserSessionSource Source)
 {
     public IReadOnlyList<Uri> PageOrigins { get; init; } = [];
-    public bool Matches(Uri uri) => uri is { Scheme: "https", IsDefaultPort: true }
-        && uri.UserInfo.Length == 0 && (uri.IdnHost == Origin.IdnHost || Source == BrowserSessionSource.Universal
+    public SiteMirrorRoute Mirror { get; init; }
+    public bool Matches(Uri uri) => uri is { IsAbsoluteUri: true, Scheme: "https" }
+        && uri.Port == Origin.Port && uri.UserInfo.Length == 0 && (uri.IdnHost == Origin.IdnHost || Source == BrowserSessionSource.Universal
             && CredentialStore.NormalizeHost(uri.AbsoluteUri) == CredentialStore.NormalizeHost(Origin.AbsoluteUri));
 }
 
 /// <summary>Сохраняет подтверждённый провайдером вход или ограниченный снимок браузерного сеанса.</summary>
 public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthorizationBrowser browser,
-    Func<HttpClient> clientFactory = null, LitnetAuthService litnet = null, OwnerDiagnosticsService ownerDiagnostics = null)
+    Func<HttpClient> clientFactory = null, LitnetAuthService litnet = null, OwnerDiagnosticsService ownerDiagnostics = null,
+    SiteMirrorRegistry mirrors = null)
 {
     private int _busy;
     public bool IsBusy => Volatile.Read(ref _busy) != 0;
@@ -41,6 +43,8 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
         || host is "litnet.com" or "litres.ru" or "books.yandex.ru" or "boosty.to" or "stroki.mts.ru";
     private static SiteEntry GetSite(string host) => SupportedSites.Sites.FirstOrDefault(site => site.Available
         && CredentialStore.NormalizeHost(site.Url) == host);
+    public SiteMirrorRoute GetBrowserMirror(string host) => LibSocialOAuth.Supports(host)
+        ? (mirrors ?? SiteMirrorRegistry.Shared).Resolve(new Uri("https://" + host)) : null;
 
     public async Task<SiteAccount> SignInAsync(string host, string name, CancellationToken ct = default, string accountId = null)
     {
@@ -98,8 +102,10 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
             {
                 // Сайт сам сохраняет контекст OAuth и выполняет возврат. Читаем текущий
                 // веб-сеанс только по кнопке пользователя после завершения входа.
+                // Выбор зеркала фиксируется до открытия окна; произвольный redirect не расширяет захват.
+                var mirror = GetBrowserMirror(host);
                 token = await browser.CaptureSessionAsync(new($"Вход в {host}",
-                    LibSocialBrowserSession.StartUri(host), BrowserSessionSource.LibSocialToken), ct);
+                    LibSocialBrowserSession.StartUri(host, mirror), BrowserSessionSource.LibSocialToken) { Mirror = mirror }, ct);
                 fullTrace?.Write("account-capture " + host, token);
                 validationBudget = StartValidationBudget(client, ct);
                 subject = await LibSocialOAuth.ValidateProfileAsync(client, host, token, validationBudget.Token);

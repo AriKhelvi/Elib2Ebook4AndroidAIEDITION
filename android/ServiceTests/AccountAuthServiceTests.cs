@@ -9,6 +9,89 @@ namespace ServiceTests;
 
 public sealed class AccountAuthServiceTests
 {
+    [Fact]
+    public async Task LibSocialLoginUsesSelectedTrustedMirrorInsteadOfUnavailableCanonicalSite()
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        fixture.Mirrors.ReplaceBindings([new("slash", "https://v2.slashlib.me/", "https://v2.shlib.life/", true, true)]);
+        var account = await fixture.Service.SignInAsync("v2.slashlib.me", "Зеркало");
+
+        Assert.Equal("https://v2.shlib.life/ru/front/auth", fixture.Browser.Request.Origin.AbsoluteUri);
+        Assert.True(fixture.Browser.Request.Matches(new("https://v2.shlib.life/ru")));
+        Assert.False(fixture.Browser.Request.Matches(new("https://v2.slashlib.me/ru")));
+        Assert.Equal("https://hapi.hentaicdn.org/api/auth/me", fixture.Handler.Url);
+        Assert.Equal("2", fixture.Handler.SiteId);
+        Assert.Equal("42", account.Credential.Session.Subject);
+        Assert.Equal(account.Id, (await fixture.Store.GetActiveAccountAsync("v2.slashlib.me")).Id);
+        Assert.Empty(await fixture.Store.GetAccountsAsync("v2.shlib.life"));
+        Assert.Null(fixture.Handler.Cookies);
+    }
+
+    [Theory]
+    [InlineData("ranobelib.me", "api.cdnlibs.org", "3")]
+    [InlineData("mangalib.me", "api.cdnlibs.org", "1")]
+    [InlineData("mangalib.org", "api.cdnlibs.org", "1")]
+    [InlineData("hentailib.me", "api.cdnlibs.org", "4")]
+    [InlineData("v2.slashlib.me", "hapi.hentaicdn.org", "2")]
+    public async Task LibSocialMirrorKeepsCanonicalApiAndAccountWhileRestrictingCaptureToChosenOrigin(string host, string apiHost, string siteId)
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        fixture.Mirrors.ReplaceBindings([new("mirror", $"https://{host}/", "https://chosen-mirror.example:8443/", true, true)]);
+        var account = await fixture.Service.SignInAsync(host, "Зеркало");
+
+        var request = fixture.Browser.Request;
+        Assert.Equal("https://chosen-mirror.example:8443/ru/front/auth", request.Origin.AbsoluteUri);
+        Assert.True(request.Matches(new("https://chosen-mirror.example:8443/ru")));
+        Assert.False(request.Matches(new("https://chosen-mirror.example/ru")));
+        Assert.False(request.Matches(new($"https://{host}/ru")));
+        Assert.Equal($"https://{apiHost}/api/auth/me", fixture.Handler.Url);
+        Assert.Equal(siteId, fixture.Handler.SiteId);
+        Assert.Equal($"https://{host}/", fixture.Handler.Referrer);
+        Assert.Equal(account.Id, (await fixture.Store.GetActiveAccountAsync(host)).Id);
+        Assert.Equal("libsocial", account.Credential.Session.Kind);
+        Assert.Empty(await fixture.Store.GetAccountsAsync("chosen-mirror.example"));
+    }
+
+    [Fact]
+    public async Task LibSocialUntrustedMirrorDoesNotOpenBrowserSendTokenOrChangeAccount()
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        fixture.Mirrors.ReplaceBindings([new("slash", "https://v2.slashlib.me/", "https://v2.shlib.life/", true, false)]);
+        var previous = await fixture.Store.SaveAccountAsync("v2.slashlib.me", new("previous", "private-password"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("v2.slashlib.me", null));
+
+        Assert.Contains("Разрешить вход на зеркало", error.Message);
+        Assert.Null(fixture.Browser.Request);
+        Assert.Equal(0, fixture.Handler.Calls);
+        Assert.Equal(previous.Id, (await fixture.Store.GetActiveAccountAsync("v2.slashlib.me")).Id);
+        Assert.Single(await fixture.Store.GetAccountsAsync("v2.slashlib.me"));
+    }
+
+    [Fact]
+    public async Task LibSocialInactiveMirrorDoesNotChangeCanonicalSignIn()
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        fixture.Mirrors.ReplaceBindings([new("slash", "https://v2.slashlib.me/", "https://v2.shlib.life/", false, true)]);
+        await fixture.Service.SignInAsync("v2.slashlib.me", null);
+        Assert.Equal("https://v2.slashlib.me/ru/front/auth", fixture.Browser.Request.Origin.AbsoluteUri);
+        Assert.Null(fixture.Browser.Request.Mirror);
+    }
+
+    [Fact]
+    public async Task LibSocialMirrorProfileFailurePreservesPreviousAccount()
+    {
+        var fixture = new Fixture("{\"message\":\"private-failure\"}");
+        fixture.Mirrors.ReplaceBindings([new("slash", "https://v2.slashlib.me/", "https://v2.shlib.life/", true, true)]);
+        fixture.Handler.Status = HttpStatusCode.Unauthorized;
+        var previous = await fixture.Store.SaveAccountAsync("v2.slashlib.me", new("previous", "private-password"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync("v2.slashlib.me", null));
+
+        Assert.Equal(previous.Id, (await fixture.Store.GetActiveAccountAsync("v2.slashlib.me")).Id);
+        Assert.Single(await fixture.Store.GetAccountsAsync("v2.slashlib.me"));
+        Assert.DoesNotContain("private", error.ToString());
+        Assert.Equal("https://hapi.hentaicdn.org/api/auth/me", fixture.Handler.Url);
+    }
+
     [Theory]
     [InlineData("success", true)]
     [InlineData("failure", true)]
@@ -578,12 +661,13 @@ public sealed class AccountAuthServiceTests
         public readonly Handler Handler;
         public readonly CredentialStore Store;
         public readonly AccountAuthService Service;
+        public readonly SiteMirrorRegistry Mirrors = new();
         public TimeSpan ClientTimeout = TimeSpan.FromSeconds(45);
         public Fixture(string response, OwnerDiagnosticsService owner = null)
         {
             Handler = new(response);
             Store = new(Storage, Preferences, Toasts);
-            Service = new(Store, Browser, () => new HttpClient(Handler, disposeHandler: false) { Timeout = ClientTimeout }, ownerDiagnostics: owner);
+            Service = new(Store, Browser, () => new HttpClient(Handler, disposeHandler: false) { Timeout = ClientTimeout }, ownerDiagnostics: owner, mirrors: Mirrors);
         }
     }
 
