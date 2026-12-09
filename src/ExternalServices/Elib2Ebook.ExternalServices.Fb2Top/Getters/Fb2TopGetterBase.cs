@@ -64,8 +64,8 @@ public abstract class Fb2TopGetterBase(BookGetterConfig config) : GetterBase(con
 
     private async Task<HtmlDocument> GetChapter(UrlChapter urlChapter)
     {
-        var doc = await Config.Client.GetStringAsync(urlChapter.Url);
-        var content = doc.AsHtmlDoc().QuerySelector("section");
+        var doc = await Config.Client.GetHtmlDocWithTriesAsync(urlChapter.Url);
+        var content = doc.QuerySelector("section");
         ChapterContentCleaner.RemoveLeadingTitle(content, urlChapter.Title);
         return content.InnerHtml.AsHtmlDoc();
     }
