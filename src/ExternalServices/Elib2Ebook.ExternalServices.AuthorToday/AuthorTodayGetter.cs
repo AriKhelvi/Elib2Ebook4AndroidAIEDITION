@@ -247,7 +247,8 @@ public partial class AuthorTodayGetter(BookGetterConfig config) : GetterBase(con
     {
         if (uri.IsSameHost(SystemUrl) || uri.IsSameSubDomain(SystemUrl))
         {
-            return GetDefaultMessage(SiteUrl.MakeRelativeUri(uri.AbsolutePath), uri);
+            // CDN задаёт размер/формат картинки в query; без него скачивается оригинал.
+            return GetDefaultMessage(SiteUrl.MakeRelativeUri(uri.PathAndQuery), uri);
         }
 
         return base.GetImageRequestMessage(uri);
