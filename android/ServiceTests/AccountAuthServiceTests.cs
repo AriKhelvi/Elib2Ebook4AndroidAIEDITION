@@ -10,6 +10,78 @@ namespace ServiceTests;
 public sealed class AccountAuthServiceTests
 {
     [Fact]
+    public async Task ExplicitMirrorDoesNotSwitchDownloadsOrUseTheOtherPort()
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        const string site = "https://v2.slashlib.me/";
+        var active = new SiteMirrorBinding("one", site, "https://reader.example/", true, true);
+        var selected = new SiteMirrorBinding("two", site, "https://reader.example:8443/", false, true);
+        fixture.Mirrors.ReplaceBindings([active, selected]);
+
+        var account = await fixture.Service.SignInAsync("v2.slashlib.me", "Второе", selectedMirror: selected);
+
+        Assert.Equal("https://reader.example:8443/ru/front/auth", fixture.Browser.Request.Origin.AbsoluteUri);
+        Assert.False(fixture.Browser.Request.Matches(new(active.MirrorOrigin)));
+        Assert.Equal(active.MirrorOrigin, fixture.Service.GetBrowserMirror("v2.slashlib.me").MirrorOrigin.AbsoluteUri);
+        Assert.Equal(account.Id, (await fixture.Store.GetActiveAccountAsync("v2.slashlib.me")).Id);
+        Assert.Empty(await fixture.Store.GetAccountsAsync("reader.example"));
+    }
+
+    [Theory]
+    [InlineData("untrusted")]
+    [InlineData("removed")]
+    [InlineData("renamed")]
+    [InlineData("moved")]
+    [InlineData("wrong-site")]
+    public async Task InvalidMirrorSelectionNeverFallsBackToAnotherSite(string change)
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        var selected = new SiteMirrorBinding("selected", "https://mangalib.me/", "https://chosen.example/", false, change != "untrusted");
+        var active = new SiteMirrorBinding("active", selected.CanonicalOrigin, "https://other.example/", true, true);
+        fixture.Mirrors.ReplaceBindings(change switch
+        {
+            "removed" => [active],
+            "renamed" => [active, selected with { MirrorOrigin = "https://new.example/" }],
+            "moved" => [active, selected with { CanonicalOrigin = "https://ranobelib.me/" }],
+            _ => [active, selected]
+        });
+        var host = change == "wrong-site" ? "ranobelib.me" : "mangalib.me";
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.SignInAsync(host, null, selectedMirror: selected));
+        Assert.Null(fixture.Browser.Request);
+        Assert.Equal(0, fixture.Handler.Calls);
+        Assert.Empty(await fixture.Store.GetAccountsAsync(host));
+    }
+
+    [Fact]
+    public async Task RevokingMirrorConsentWhileBrowserIsOpenStopsSignIn()
+    {
+        var fixture = new Fixture("{\"data\":{\"id\":42}}");
+        var selected = new SiteMirrorBinding("chosen", "https://mangalib.me/", "https://chosen.example/", false, true);
+        fixture.Mirrors.ReplaceBindings([selected]);
+        fixture.Browser.Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = fixture.Service.SignInAsync("mangalib.me", null, selectedMirror: selected);
+        Assert.NotNull(fixture.Browser.Request);
+        fixture.Mirrors.ReplaceBindings([selected with { TrustCredentials = false }]);
+        fixture.Browser.Release.SetResult(true);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending);
+        Assert.Equal(0, fixture.Handler.Calls);
+        Assert.Empty(await fixture.Store.GetAccountsAsync("mangalib.me"));
+    }
+
+    [Fact]
+    public async Task ExplicitMirrorDoesNotRedirectProviderLoginToAThirdParty()
+    {
+        var fixture = new Fixture("{\"payload\":{\"data\":{\"id\":42}}}");
+        var selected = new SiteMirrorBinding("chosen", "https://www.litres.ru/", "https://reader.example/", false, true);
+        fixture.Mirrors.ReplaceBindings([selected]);
+        var account = await fixture.Service.SignInAsync("litres.ru", null, selectedMirror: selected);
+        Assert.Equal("https://www.litres.ru/", fixture.Browser.Request.Origin.AbsoluteUri);
+        Assert.Null(fixture.Browser.Request.Mirror);
+        Assert.Equal(account.Id, (await fixture.Store.GetActiveAccountAsync("litres.ru")).Id);
+    }
+
+    [Fact]
     public async Task LibSocialLoginUsesSelectedTrustedMirrorInsteadOfUnavailableCanonicalSite()
     {
         var fixture = new Fixture("{\"data\":{\"id\":42}}");

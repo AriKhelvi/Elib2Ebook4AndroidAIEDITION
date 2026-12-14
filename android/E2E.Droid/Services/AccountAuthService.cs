@@ -43,18 +43,41 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
         || host is "litnet.com" or "litres.ru" or "books.yandex.ru" or "boosty.to" or "stroki.mts.ru";
     private static SiteEntry GetSite(string host) => SupportedSites.Sites.FirstOrDefault(site => site.Available
         && CredentialStore.NormalizeHost(site.Url) == host);
-    public SiteMirrorRoute GetBrowserMirror(string host) => LibSocialOAuth.Supports(host)
+    public static bool SupportsBrowserMirror(string host) => LibSocialOAuth.Supports(host);
+    public SiteMirrorRoute GetBrowserMirror(string host) => SupportsBrowserMirror(host)
         ? (mirrors ?? SiteMirrorRegistry.Shared).Resolve(new Uri("https://" + host)) : null;
 
-    public async Task<SiteAccount> SignInAsync(string host, string name, CancellationToken ct = default, string accountId = null)
+    // Идентификатор привязки сохраняется при редактировании. Сверяем также оба адреса и разрешение.
+    internal void CheckLoginMirror(string host, SiteMirrorBinding selected)
+    {
+        if (selected == null) return;
+        if (CredentialStore.NormalizeHost(selected.CanonicalOrigin) != host ||
+            !(mirrors ?? SiteMirrorRegistry.Shared).Bindings.Contains(selected))
+            throw new InvalidOperationException("Настройки зеркала изменились. Выберите его заново.");
+        if (!selected.TrustCredentials)
+            throw new InvalidOperationException("Включите «Разрешить вход на зеркало» в разделе «Зеркала сайтов».");
+    }
+
+    public async Task<SiteAccount> SignInAsync(string host, string name, CancellationToken ct = default, string accountId = null,
+        SiteMirrorBinding selectedMirror = null)
     {
         host = CredentialStore.NormalizeHost(host?.Contains("://", StringComparison.Ordinal) == true ? host : "https://" + host);
+        CheckLoginMirror(host, selectedMirror);
         if (!Supports(host)) throw new InvalidOperationException("В этой сборке нет загрузчика для выбранного сайта.");
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
             throw new InvalidOperationException("Окно входа уже открыто.");
         CancellationTokenSource validationBudget = null;
         var fullTrace = ownerDiagnostics?.Capture;
         fullTrace?.Write("account-start", host);
+        async Task<string> OpenBrowserAsync(BrowserSessionRequest request)
+        {
+            var result = await browser.CaptureSessionAsync(request, ct);
+            ct.ThrowIfCancellationRequested();
+            CheckLoginMirror(host, selectedMirror);
+            fullTrace?.Write("account-capture " + host, result);
+            return result;
+        }
+
         try
         {
             var existing = accountId == null ? null : await accounts.GetAccountAsync(host, accountId);
@@ -75,10 +98,8 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                 var site = GetSite(host);
                 var origin = new UriBuilder(site.Url) { Scheme = "https", Port = -1, Path = "/", Query = "", Fragment = "" }.Uri;
                 var loginPath = host switch { "ifreedom.su" => "/auth/", "boovell.ru" => "/login/", _ => null };
-                var captured = await browser.CaptureSessionAsync(new($"Вход в {site.Name}",
-                    loginPath == null ? origin : new Uri(origin, loginPath), BrowserSessionSource.Universal), ct);
-                fullTrace?.Write("account-capture " + host, captured);
-                ct.ThrowIfCancellationRequested();
+                var captured = await OpenBrowserAsync(new($"Вход в {site.Name}",
+                    loginPath == null ? origin : new Uri(origin, loginPath), BrowserSessionSource.Universal));
                 var snapshot = BrowserSiteSession.FromSiteAuthSession(new(BrowserSiteSession.Kind, captured, host));
                 if (loginPath != null)
                 {
@@ -92,6 +113,7 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                 // Наличие cookies не доказывает вход в личный аккаунт. Без Subject каждый захват — отдельная запись.
                 var sessionName = string.IsNullOrWhiteSpace(name) ? $"Сеанс {(await accounts.GetAccountsAsync(host)).Count + 1}" : name;
                 ct.ThrowIfCancellationRequested();
+                CheckLoginMirror(host, selectedMirror);
                 return await accounts.SaveAccountAsync(host, new(null, null, new(BrowserSiteSession.Kind, snapshot.Serialize())),
                     sessionName)
                     ?? throw new InvalidOperationException("Не удалось сохранить сеанс. Повторите после разблокировки устройства.");
@@ -103,10 +125,12 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                 // Сайт сам сохраняет контекст OAuth и выполняет возврат. Читаем текущий
                 // веб-сеанс только по кнопке пользователя после завершения входа.
                 // Выбор зеркала фиксируется до открытия окна; произвольный redirect не расширяет захват.
-                var mirror = GetBrowserMirror(host);
-                token = await browser.CaptureSessionAsync(new($"Вход в {host}",
-                    LibSocialBrowserSession.StartUri(host, mirror), BrowserSessionSource.LibSocialToken) { Mirror = mirror }, ct);
-                fullTrace?.Write("account-capture " + host, token);
+                // Явный выбор действует только для этого входа и не переключает зеркало скачивания.
+                var mirror = selectedMirror == null ? GetBrowserMirror(host)
+                    : new SiteMirrorRoute(new Uri(selectedMirror.MirrorOrigin), new Uri(selectedMirror.CanonicalOrigin),
+                        new Uri(selectedMirror.MirrorOrigin), selectedMirror.TrustCredentials);
+                token = await OpenBrowserAsync(new($"Вход в {host}",
+                    LibSocialBrowserSession.StartUri(host, mirror), BrowserSessionSource.LibSocialToken) { Mirror = mirror });
                 validationBudget = StartValidationBudget(client, ct);
                 subject = await LibSocialOAuth.ValidateProfileAsync(client, host, token, validationBudget.Token);
                 kind = "libsocial";
@@ -119,8 +143,7 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
                 var request = new BrowserSessionRequest($"Вход в {host}",
                     new(yandex ? "https://books.yandex.ru/" : boosty ? "https://boosty.to/" : stroki ? "https://stroki.mts.ru/" : "https://www.litres.ru/"),
                     yandex ? BrowserSessionSource.YandexCookies : boosty ? BrowserSessionSource.BoostyAuthCookie : stroki ? BrowserSessionSource.StrokiToken : BrowserSessionSource.LitresSid);
-                token = await browser.CaptureSessionAsync(request, ct);
-                fullTrace?.Write("account-capture " + host, token);
+                token = await OpenBrowserAsync(request);
                 validationBudget = StartValidationBudget(client, ct);
                 if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl))
                     throw new InvalidOperationException("Сайт не предоставил сеанс. Войдите в свой аккаунт и повторите попытку.");
@@ -157,6 +180,7 @@ public sealed class AccountAuthService(CredentialStore accounts, IAccountAuthori
             validationBudget.Token.ThrowIfCancellationRequested();
             validationBudget.CancelAfter(Timeout.InfiniteTimeSpan);
             ct.ThrowIfCancellationRequested();
+            CheckLoginMirror(host, selectedMirror);
             if (existing != null && (existing.Credential.Session.Kind != kind || existing.Credential.Session.Subject != subject))
                 throw new InvalidOperationException("На сайте открыт другой аккаунт. Войдите в прежний или добавьте этот отдельной записью.");
             // Логин и пароль не считываются из страницы. Новый вход не заменяет прежний аккаунт.

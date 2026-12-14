@@ -1,5 +1,7 @@
 @implements IDisposable
+@using Elib2Ebook.DomainServices.Configs
 @inject CredentialStore Credentials
+@inject MirrorStore Mirrors
 @inject AccountAuthService AccountAuth
 @inject LitnetAuthService LitnetAuth
 @inject ToastService Toasts
@@ -22,6 +24,10 @@
                             <option value="">Выберите сайт</option>
                             @foreach (var site in _browserSites) { <option value="@site.Host">@site.Name — @site.Host</option> }
                             <option value="other">Другой сайт — логин и пароль</option>
+                            @foreach (var binding in Mirrors.Bindings.OrderBy(item => item.MirrorOrigin, StringComparer.OrdinalIgnoreCase))
+                            {
+                                <option @key="binding.Id" value="@MirrorKey(binding)">@(new Uri(binding.MirrorOrigin).Authority) — зеркало @(new Uri(binding.CanonicalOrigin).Authority)</option>
+                            }
                         </select>
                         <Icon Name="chevron" Class="select-field-icon" />
                     </label>
@@ -38,7 +44,20 @@
                     <h3 class="section-label">@SiteName(_editHost)</h3>
                     <p class="card-note">@_editHost</p>
                 }
-                @if (EditingHost == "litnet.com" && _editAccountId != null)
+                @if (_selectedMirror is { TrustCredentials: true })
+                {
+                    <p class="card-note">Аккаунт сохранится для @EditingHost. Выбор зеркала для скачивания не изменится.</p>
+                    @if (BrowserSupported && !AccountAuthService.SupportsBrowserMirror(EditingHost))
+                    {
+                        <p class="card-note">У этого сайта вход в браузере проходит на основном адресе. Сеанс браузера может не действовать на зеркале.</p>
+                    }
+                }
+                @if (_selectedMirror is { TrustCredentials: false })
+                {
+                    <p class="card-note" role="status">Для этого адреса вход выключен. В разделе «Зеркала сайтов» нажмите «Изменить» и включите «Разрешить вход на зеркало», если доверяете этому адресу.</p>
+                    <button type="button" class="btn btn-text" @onclick="CloseEditor">Отмена</button>
+                }
+                else if (EditingHost == "litnet.com" && _editAccountId != null)
                 {
                     <label class="text-field">
                         <span class="text-field-label">Название аккаунта</span>
@@ -65,8 +84,12 @@
                     @if (BrowserSupported)
                     {
                         <button type="button" class="btn btn-tonal" disabled="@_browserBusy" @onclick="SignInThroughSite"><Icon Name="globe" Size="18" />@(_browserBusy ? "Открыт браузер…" : "Открыть сайт во встроенном браузере")</button>
-                        <p class="card-note">1. Войдите на сайте. 2. Нажмите «Перехватить токен» вверху браузера. Приложение сохранит сеанс; пароль из формы не считывается. Доступ к книге проверяется при скачивании.</p>
-                        @if (AccountAuth.GetBrowserMirror(EditingHost) is { } mirror)
+                        <p class="card-note">Войдите на сайте и нажмите «Перехватить токен» вверху браузера. Приложение сохранит сеанс. Пароль из формы не считывается.</p>
+                        @if (_selectedMirror != null && AccountAuthService.SupportsBrowserMirror(EditingHost))
+                        {
+                            <p class="card-note">Вход откроется на @(new Uri(_selectedMirror.MirrorOrigin).Authority).</p>
+                        }
+                        else if (AccountAuth.GetBrowserMirror(EditingHost) is { } mirror)
                         {
                             <p class="card-note">@(mirror.TrustCredentials
                                 ? $"Вход откроется на выбранном зеркале {mirror.MirrorOrigin.Authority}. После входа оставайтесь на этом адресе и нажмите «Перехватить токен»."
@@ -153,10 +176,13 @@
     private IReadOnlyList<string> _hosts = [];
     private readonly Dictionary<string, IReadOnlyList<SiteAccount>> _accounts = [];
     private string _search = "", _siteChoice = "", _customSite = "";
+    private SiteMirrorBinding _selectedMirror;
+    private static string MirrorKey(SiteMirrorBinding mirror) => "mirror:" + mirror.Id;
     private string _editHost, _editAccountId, _editName, _editLogin, _editPassword;
     private SiteSession _editSession;
     private bool _ready, _browserBusy, _manualCredentials, _showPassword, _disposed;
     private string EditingHost => !string.IsNullOrEmpty(_editHost) ? _editHost
+        : _selectedMirror != null ? CredentialStore.NormalizeHost(_selectedMirror.CanonicalOrigin)
         : _siteChoice == "other" ? CredentialStore.NormalizeHost((_customSite ?? "").Contains("://", StringComparison.Ordinal) ? _customSite : "https://" + _customSite)
         : _siteChoice;
     private bool BrowserSupported => AccountAuthService.Supports(EditingHost);
@@ -169,6 +195,7 @@
     protected override async Task OnInitializedAsync()
     {
         Credentials.Changed += OnCredentialsChanged;
+        Mirrors.Changed += OnMirrorsChanged;
         _browserSites = await Task.Run(() => SupportedSites.Sites.Where(site => site.Available)
             .Select(site => (Host: CredentialStore.NormalizeHost(site.Url), site.Name))
             .Where(site => !string.IsNullOrEmpty(site.Host))
@@ -191,6 +218,17 @@
         if (_disposed) return;
         _ = InvokeAsync(async () => { if (_disposed) return; await LoadCredentials(); if (!_disposed) StateHasChanged(); });
     }
+    private void OnMirrorsChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            if (_selectedMirror != null && !Mirrors.Bindings.Contains(_selectedMirror))
+                SetSite(string.Empty);
+            StateHasChanged();
+        });
+    }
     private void AddCredential()
     {
         CloseEditor();
@@ -198,9 +236,13 @@
         _siteChoice = _customSite = string.Empty;
     }
     private void AddCredentialFor(string host) { AddCredential(); _editHost = host; }
-    private void ChooseSite(ChangeEventArgs args)
+    private void ChooseSite(ChangeEventArgs args) => SetSite(args.Value?.ToString() ?? "");
+    private void SetSite(string choice)
     {
-        _siteChoice = args.Value?.ToString() ?? "";
+        _selectedMirror = Mirrors.Bindings.FirstOrDefault(binding => MirrorKey(binding) == choice);
+        _siteChoice = _selectedMirror != null || choice == "other" || _browserSites.Any(site => site.Host == choice)
+            ? choice : string.Empty;
+        _customSite = string.Empty;
         _editLogin = _editPassword = _editName = null;
         _manualCredentials = _showPassword = false;
     }
@@ -214,6 +256,7 @@
     }
     private void CloseEditor()
     {
+        _selectedMirror = null;
         _editHost = _editAccountId = _editLogin = _editPassword = _editName = null;
         _editSession = null;
         _manualCredentials = _showPassword = false;
@@ -225,7 +268,7 @@
         try
         {
             await AccountAuth.SignInAsync(EditingHost, _editName, _lifetime.Token,
-                accountId: _editSession?.Subject == null ? null : _editAccountId);
+                accountId: _editSession?.Subject == null ? null : _editAccountId, selectedMirror: _selectedMirror);
             CloseEditor();
             await LoadCredentials();
             Toasts.Show("Сеанс сохранён", ToastKind.Success, 3);
@@ -260,6 +303,8 @@
     {
         var host = EditingHost;
         if (string.IsNullOrEmpty(host)) { Toasts.Show("Выберите сайт", ToastKind.Error); return; }
+        try { AccountAuth.CheckLoginMirror(host, _selectedMirror); }
+        catch (InvalidOperationException error) { Toasts.Show(error.Message, ToastKind.Error); return; }
         if (host != "litnet.com" && _editSession == null && (string.IsNullOrWhiteSpace(_editLogin) || string.IsNullOrEmpty(_editPassword)))
         { Toasts.Show("Нужны и логин, и пароль", ToastKind.Error); return; }
         var saved = (_editSession != null || host == "litnet.com") && _editAccountId != null
@@ -284,5 +329,12 @@
         await LoadCredentials();
         Toasts.Show("Вход удалён", ToastKind.Info, 3);
     }
-    public void Dispose() { _disposed = true; Credentials.Changed -= OnCredentialsChanged; _lifetime.Cancel(); _lifetime.Dispose(); }
+    public void Dispose()
+    {
+        _disposed = true;
+        Credentials.Changed -= OnCredentialsChanged;
+        Mirrors.Changed -= OnMirrorsChanged;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
 }
