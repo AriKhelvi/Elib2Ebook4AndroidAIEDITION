@@ -100,6 +100,8 @@
         <!-- Версии берутся из установленного workload'а MAUI (см. ../Directory.Packages.props, почему не централизованно) -->
         <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
         <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="$(MauiVersion)" />
+        <!-- Blazor Forms подтягивает 10.0.0. Минимальная версия с исправлением GHSA-rqwp-67g9-2w53. -->
+        <PackageReference Include="Microsoft.Extensions.Validation" Version="10.0.16" />
     </ItemGroup>
 
     <!-- Ядро Elib2Ebook и ВСЕ проекты сайтов. Маска ** означает: новый сайт, добавленный в ядро,
