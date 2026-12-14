@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
@@ -312,7 +313,15 @@ public partial class LitresGetter(BookGetterConfig config) : GetterBase(config),
             book.Narrators = (art.Persons ?? []).Where(person => person?.Role == "reader" && !string.IsNullOrWhiteSpace(person.FullName))
                 .Select(person => person.FullName).ToArray();
             book.AudioDurationSeconds = AudioFiles.ValidDuration(art.AdditionalInfo?.PagesOrSeconds);
-            if (!Config.Options.NoChapters) book.AudioTracks = await GetAudioTracks(art);
+            try
+            {
+                if (!Config.Options.NoChapters) book.AudioTracks = await GetAudioTracks(art);
+            }
+            catch
+            {
+                book.Dispose();
+                throw;
+            }
             return book;
         }
 
@@ -330,6 +339,11 @@ public partial class LitresGetter(BookGetterConfig config) : GetterBase(config),
                     await FillAdditional(book, linked);
                 }
                 catch (OperationCanceledException) { throw; }
+                catch (InvalidOperationException) when (linked.ArtType == LitresArtTypeEnum.Audio)
+                {
+                    Config.CancellationToken.ThrowIfCancellationRequested();
+                    Config.Logger.LogWarning("ЛитРес: не удалось получить все дорожки связанной аудиокниги {Id}. Аудио пропущено, основной текст будет обработан отдельно.", linked.Id);
+                }
                 catch (HttpRequestException error)
                 {
                     Config.CancellationToken.ThrowIfCancellationRequested();
@@ -423,14 +437,10 @@ public partial class LitresGetter(BookGetterConfig config) : GetterBase(config),
         if (_authData == null)
             throw new InvalidOperationException("Для загрузки аудиокниги ЛитРес войдите в аккаунт с доступом к ней. Анонимный аудиофрагмент пока не поддерживается.");
         var groups = await GetResponse<LitresFiles[]>($"https://api.litres.ru/foundation/api/arts/{art.Id}/files/grouped".AsUri());
-        if (groups == null || groups.Any(group => group?.Files == null))
-            throw new InvalidOperationException("ЛитРес вернул неполный список аудиофайлов. Архив не будет сохранён.");
-        // API может повторять файл в нескольких группах доступности. Порядок внутри списка сохраняем.
-        var files = groups.SelectMany(group => group.Files)
-            .Where(file => file != null && (string.IsNullOrWhiteSpace(file.Extension) || file.Extension.TrimStart('.').Equals("mp3", StringComparison.OrdinalIgnoreCase)))
-            .DistinctBy(file => file.Id).ToArray();
-        if (files.Length == 0 || files.Any(file => file.Id <= 0) || groups.SelectMany(group => group.Files).Any(file => file == null))
-            throw new InvalidOperationException("ЛитРес не вернул полный список MP3-треков. Проверьте доступ к аудиокниге.");
+        var group = SelectAudioGroup(groups);
+        var files = group.Files;
+        Config.Logger.LogDebug("ЛитРес: групп файлов {Groups}, выбран набор {Type}, аудиотреков {Count}",
+            groups.Length, group.FileType ?? "mp3", files.Length);
         var tracks = new List<AudioTrack>();
         try
         {
@@ -453,6 +463,49 @@ public partial class LitresGetter(BookGetterConfig config) : GetterBase(config),
             foreach (var track in tracks) track.File.Dispose();
             throw;
         }
+    }
+
+    private static LitresFiles SelectAudioGroup(LitresFiles[] groups)
+    {
+        if (groups == null || groups.Any(group => group == null))
+            throw new InvalidOperationException("ЛитРес вернул неполный список аудиофайлов. Архив не будет сохранён.");
+
+        // /files/grouped перечисляет и другие представления той же книги. Даже у ZIP,
+        // M4B и ознакомительного фрагмента extension бывает null. Выбираем один набор
+        // дорожек до запросов файлов, сохраняя порядок ЛитРес, а не порядок их ID.
+        var selected = groups.FirstOrDefault(group => group.FileType == "standard_quality_mp3")
+            ?? groups.FirstOrDefault(group => Regex.IsMatch(group.FileType ?? "", @"\Astandard_quality_mp3_[0-9]+kbps\z"));
+        // Совместимость со старым списком пар id/extension без группировки и имён.
+        if (groups is [{ FileType: null, Files: { Length: > 0 } } legacy] &&
+            legacy.Files.All(file => file is { FileName: null, Extension: not null } &&
+                file.Extension.TrimStart('.').Equals("mp3", StringComparison.OrdinalIgnoreCase)))
+            selected = legacy;
+        if (selected == null)
+            throw new InvalidOperationException("ЛитРес не предоставил полную аудиокнигу в виде отдельных MP3-треков. Проверьте доступ к книге.");
+
+        var files = selected.Files;
+        if (files is not { Length: > 0 } || files.Any(file => !IsAudioPart(file)) ||
+            files.DistinctBy(file => file.Id).Count() != files.Length)
+            throw new InvalidOperationException("ЛитРес вернул неполный или противоречивый список MP3-треков. Архив не будет сохранён.");
+
+        // Одинаковая группа может повторяться, но разные списки нельзя склеивать или обрезать.
+        foreach (var other in groups.Where(group => group != selected && group.FileType == selected.FileType))
+        {
+            if (other.Files == null || !other.Files.Select(file => file?.Id ?? 0).SequenceEqual(files.Select(file => file.Id)))
+                throw new InvalidOperationException("ЛитРес вернул разные списки треков одного качества. Архив не будет сохранён.");
+        }
+        return selected;
+    }
+
+    private static bool IsAudioPart(LitresFile file)
+    {
+        if (file is not { Id: > 0 }) return false;
+        if (!string.IsNullOrWhiteSpace(file.Extension) &&
+            !file.Extension.TrimStart('.').Equals("mp3", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.IsNullOrWhiteSpace(file.FileName) &&
+            !file.FileName.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)) return false;
+        return string.IsNullOrWhiteSpace(file.Mime) ||
+            file.Mime.Trim().ToLowerInvariant() is "audio/mpeg" or "audio/mp3" or "application/octet-stream";
     }
 
     private async Task<TempFile> CreateTempFile(HttpResponseMessage response, long artId)

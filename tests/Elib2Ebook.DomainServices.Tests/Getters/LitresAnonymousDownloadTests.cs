@@ -445,6 +445,38 @@ public sealed class LitresAnonymousDownloadTests
     }
 
     [Fact]
+    public async Task LinkedSampleAloneDoesNotReplaceAudioOrDiscardFullText()
+    {
+        var logger = new AfAuditSupport.AuditLogger();
+        var handler = new AfAuditSupport.Handler(request =>
+        {
+            var path = request.RequestUri.AbsolutePath;
+            if (path == "/foundation/api/auth/login") return Login();
+            if (path == "/foundation/api/users/me/detailed") return Profile();
+            if (path == MetadataPath) return Metadata([RelatedArt(789, 1)]);
+            if (path == "/pages/download_book_j")
+            {
+                var response = Excerpt("Полный основной текст");
+                response.Headers.AcceptRanges.Add("bytes");
+                return response;
+            }
+            Assert.Equal("/foundation/api/arts/789/files/grouped", path);
+            var group = new { file_type = "introductory_fragment_mp3", files = new[] { new { id = 55, filename = "Sample.mp3" } } };
+            return AfAuditSupport.Json(new { payload = new { data = new[] { group } } });
+        });
+        var options = Credentials();
+        options.Additional = true;
+        options.AdditionalTypes = [AdditionalTypeEnum.Audio];
+        using var config = AfAuditSupport.Config(handler, options, logger);
+        using var getter = new LitresGetter(config);
+        await getter.Authorize();
+        using var book = await getter.Get(BookUrl);
+        Assert.Contains("Полный основной текст", Assert.Single(book.Chapters).Content);
+        Assert.Empty(book.AdditionalFiles.Get(AdditionalTypeEnum.Audio));
+        Assert.Contains(logger.Warnings, warning => warning.Contains("аудиокниги 789"));
+    }
+
+    [Fact]
     public async Task LinkedIoFailureWarnsWithoutDiscardingPrimaryText()
     {
         var logger = new AfAuditSupport.AuditLogger();
