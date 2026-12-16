@@ -6,9 +6,11 @@ namespace E2E.Droid.Services;
 
 public sealed class OwnerDiagnosticsException(string message) : InvalidOperationException(message);
 
-/// <summary>Явно включаемая запись без маскировки. Разрешение живёт только в памяти этого процесса.</summary>
+/// <summary>Запись без маскировки по выбору владельца. Между запусками сохраняется только флаг режима.</summary>
 public sealed class OwnerDiagnosticsService : IDisposable
 {
+    private const string EnabledKey = "OwnerDiagnosticsEnabled";
+    private readonly IPreferences _preferences;
     private readonly ILogStorage _storage;
     private readonly Func<string, bool> _authorize;
     private readonly IPlatformServices _platform;
@@ -25,18 +27,30 @@ public sealed class OwnerDiagnosticsService : IDisposable
 
     public OwnerDiagnosticsService(ILogStorage storage, IPlatformServices platform = null)
         : this(storage, AccountExportPasswordGate.IsAllowed,
-            Path.Combine(FileSystem.AppDataDirectory, "logs", "full-private"), platform) { }
+            Path.Combine(FileSystem.AppDataDirectory, "logs", "full-private"), platform, preferences: Preferences.Default) { }
 
     internal OwnerDiagnosticsService(ILogStorage storage, Func<string, bool> authorize, string root, IPlatformServices platform = null,
-        Func<long> availableBytes = null)
+        Func<long> availableBytes = null, IPreferences preferences = null)
     {
         _storage = storage; _authorize = authorize; _root = Path.GetFullPath(root); _platform = platform;
         _availableBytes = availableBytes ?? (() => new DriveInfo(_root).AvailableFreeSpace);
+        _preferences = preferences;
+        try
+        {
+            // Архивы старых версий остаются и после выключения. Их наличие не разрешает запись.
+            if (_preferences?.Get(EnabledKey, false) == true)
+                StartCapture(restoring: true, CancellationToken.None);
+        }
+        catch
+        {
+            ModeWarning = "Не удалось возобновить полный журнал. Запись остановлена. Включите её заново или отключите возобновление.";
+        }
     }
 
     public event Action Changed;
     public FullDiagnosticTrace Capture { get { lock (_sync) return _capture; } }
     public bool IsEnabled => Capture != null;
+    public string ModeWarning { get; private set; }
     public SavedFile LastAutoSavedArchive { get; private set; }
     public string LastAutoSaveError { get; private set; }
     public bool HasCaptureErrors { get { lock (_sync) return (_capture ?? _lastStoppedCapture)?.HasErrors == true; } }
@@ -62,20 +76,7 @@ public sealed class OwnerDiagnosticsService : IDisposable
                 ct.ThrowIfCancellationRequested();
                 if (_disposed || generation != _generation) throw new OperationCanceledException(ct);
                 if (_capture != null) return;
-                var directory = Path.Combine(_root, "captures", "capture-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(directory);
-                var capture = new FullDiagnosticTrace(directory);
-                try
-                {
-                    capture.Write("session", $"PRIVATE: запись без маскировки включена {DateTimeOffset.Now:O}. " +
-                        "В журнале могут быть логины, пароли, токены, cookies и содержимое книг. Разрешение не сохраняется после перезапуска.");
-                    WriteDeviceContext(capture);
-                    ct.ThrowIfCancellationRequested();
-                    if (capture.HasErrors) throw new IOException("Запись полного журнала недоступна.");
-                    _capture = capture;
-                    _authorizedCaptures.Add(capture);
-                }
-                catch { capture.Dispose(); _lastStoppedCapture = capture; throw; }
+                StartCapture(restoring: false, ct);
             }
             Notify();
         }
@@ -85,16 +86,53 @@ public sealed class OwnerDiagnosticsService : IDisposable
         finally { _gate.Release(); }
     }
 
-    public void Disable()
+    private void StartCapture(bool restoring, CancellationToken ct)
     {
-        FullDiagnosticTrace capture;
+        // Новый сеанс не включает файлы предыдущего запуска в автоматические снимки.
+        var directory = Path.Combine(_root, "captures", "capture-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var capture = new FullDiagnosticTrace(directory);
+        try
+        {
+            var action = restoring ? "возобновлена" : "включена";
+            capture.Write("session", $"PRIVATE: запись без маскировки {action} {DateTimeOffset.Now:O}. " +
+                "В журнале могут быть логины, пароли, токены, cookies и содержимое книг.");
+            WriteDeviceContext(capture);
+            ct.ThrowIfCancellationRequested();
+            if (capture.HasErrors) throw new IOException("Запись полного журнала недоступна.");
+            if (!restoring) _preferences?.Set(EnabledKey, true);
+            _authorizedCaptures.Add(capture);
+            _capture = capture;
+            ModeWarning = null;
+        }
+        catch { capture.Dispose(); _lastStoppedCapture = capture; throw; }
+    }
+
+    public void Disable() => StopCapture(dispose: false);
+
+    private void StopCapture(bool dispose)
+    {
         lock (_sync)
         {
+            if (_disposed) return;
+            _disposed = dispose;
             ++_generation;
-            capture = _capture;
+            if (!dispose)
+            {
+                try
+                {
+                    _preferences?.Set(EnabledKey, false);
+                    ModeWarning = null;
+                }
+                catch
+                {
+                    ModeWarning = "Запись остановлена, но сохранить настройку не удалось. Отключите возобновление ещё раз перед перезапуском.";
+                }
+            }
+            var capture = _capture;
             if (capture != null)
             {
-                capture.Write("session", $"Запись отключена {DateTimeOffset.Now:O}.");
+                capture.Write("session", $"Сеанс завершён {DateTimeOffset.Now:O}.");
                 capture.Dispose();
                 _lastStoppedCapture = capture;
             }
@@ -362,9 +400,6 @@ public sealed class OwnerDiagnosticsService : IDisposable
     private void Notify()
     { try { Changed?.Invoke(); } catch { /* Обновление экрана не должно останавливать запись. */ } }
 
-    public void Dispose()
-    {
-        lock (_sync) _disposed = true;
-        Disable();
-    }
+    // Завершение процесса закрывает файлы, но не меняет выбор владельца.
+    public void Dispose() => StopCapture(dispose: true);
 }

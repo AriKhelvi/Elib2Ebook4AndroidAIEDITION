@@ -6,6 +6,8 @@
 @inject DownloadManager Downloads
 @inject NavigationManager Nav
 @inject IPlatformServices Platform
+@inject OwnerDiagnosticsService OwnerDiagnostics
+@inject ToastService Notifications
 
 <div class="app-shell">
     <header class="top-app-bar">
@@ -132,6 +134,10 @@
             await Js.InvokeVoidAsync("e2e.afterFirstPaint");
             StartupLog.MarkReady();
             MauiProgram.WarmUpAfterFirstRender();
+            if (OwnerDiagnostics.IsEnabled)
+                Notifications.Show("Полный журнал включён. Пароли и токены могут попасть в файлы. Выключить можно в «Настройки → Отладка».", seconds: 8);
+            else if (OwnerDiagnostics.ModeWarning != null)
+                Notifications.Show("Полный журнал не возобновился. Проверьте «Настройки → Отладка».", ToastKind.Error, 8);
         }
     }
 

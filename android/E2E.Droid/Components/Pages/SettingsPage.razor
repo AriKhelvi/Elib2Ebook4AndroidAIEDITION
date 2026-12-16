@@ -55,16 +55,6 @@
 
             <label class="list-item two-line">
                 <span class="list-item-text">
-                    <span class="list-item-headline">Упрощённый EPUB</span>
-                    <span class="list-item-supporting">Шрифт и цвет текста задаёт читалка. Загруженные иллюстрации остаются в книге</span>
-                </span>
-                <input type="checkbox" role="switch" class="switch" checked="@Settings.SimpleEpub" @onchange="e => Settings.SimpleEpub = (bool)e.Value!" />
-            </label>
-
-            <hr class="divider" />
-
-            <label class="list-item two-line">
-                <span class="list-item-text">
                     <span class="list-item-headline">Иллюстрации в главах</span>
                     <span class="list-item-supporting">Картинки внутри текста. Обложка EPUB/FB2 остаётся при выключении. Для CBZ страницы скачиваются всегда</span>
                 </span>
@@ -109,6 +99,16 @@
                     <p class="supporting-text flush">«Картинки глав» — отдельные копии загруженных иллюстраций. Сохранение обложки задаётся переключателем выше.</p>
                 </div>
             }
+
+            <hr class="divider" />
+
+            <label class="list-item two-line">
+                <span class="list-item-text">
+                    <span class="list-item-headline">Упрощённый EPUB</span>
+                    <span class="list-item-supporting">Шрифт и цвет текста задаёт читалка. Загруженные иллюстрации остаются в книге</span>
+                </span>
+                <input type="checkbox" role="switch" class="switch" checked="@Settings.SimpleEpub" @onchange="e => Settings.SimpleEpub = (bool)e.Value!" />
+            </label>
         </div>
     </section>
 

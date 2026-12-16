@@ -10,21 +10,97 @@ public sealed class OwnerDiagnosticsServiceTests : IDisposable
     private const string Password = "synthetic-owner-password";
     private readonly string _root = Path.Combine(Path.GetTempPath(), "e2e-owner-trace-tests-" + Guid.NewGuid().ToString("N"));
     private readonly TestStorage _storage = new();
-    private OwnerDiagnosticsService Create() => new(_storage, password => password == Password, _root, new RateLimitFixture.Platform());
+    private readonly TestPreferences _preferences = new();
+    private OwnerDiagnosticsService Create(string version = "test") => new(_storage, password => password == Password,
+        _root, new ForegroundPlatform { AppVersion = version }, preferences: _preferences);
 
     [Fact]
-    public async Task AutoSaveDoesNothingWithoutExplicitlyEnabledModeIncludingAfterRestart()
+    public async Task ExistingLogsFromOlderVersionsDoNotEnableRecording()
     {
-        using (var service = Create())
+        using (var service = new OwnerDiagnosticsService(_storage, password => password == Password, _root))
         {
             await service.AutoSaveAsync(["must-not-be-recorded"]);
             Assert.False(Directory.Exists(_root));
             await SeedAsync(service);
         }
         using var restarted = Create();
+        Assert.True(restarted.HasCapture);
+        Assert.False(restarted.IsEnabled);
         await restarted.AutoSaveAsync(["must-not-be-exported"]);
         Assert.Equal(0, _storage.SaveCalls);
         Assert.Equal(0, _storage.PermissionCalls);
+    }
+
+    [Theory]
+    [InlineData("0.3.1")]
+    [InlineData("0.3.2")]
+    public async Task RestartOrUpdateResumesInANewSessionWithoutSavingPassword(string version)
+    {
+        string previous;
+        using (var first = Create("0.3.1"))
+            previous = await SeedAsync(first);
+        Assert.True(Assert.IsType<bool>(Assert.Single(_preferences.Values).Value));
+
+        using var restored = Create(version);
+        Assert.True(restored.IsEnabled);
+        Assert.Null(restored.ModeWarning);
+        Assert.NotEqual(previous, restored.Capture.DirectoryPath);
+        Assert.Equal(0, _storage.SaveCalls);
+        restored.Capture.Write("test", "new-session-only");
+        await restored.AutoSaveAsync();
+        var text = ArchiveText(Assert.Single(_storage.SavedArchives));
+        Assert.Contains("new-session-only", text);
+        Assert.Contains("E2E " + version, text);
+        Assert.DoesNotContain("synthetic-token", text);
+        Assert.DoesNotContain(Password, text);
+        Assert.True(File.Exists(Path.Combine(previous, "payload.bin")));
+    }
+
+    [Fact]
+    public async Task ManualDisableStaysOffOnUpdateEvenWhenFinalSnapshotFails()
+    {
+        using (var first = Create())
+        {
+            await SeedAsync(first);
+            _storage.SaveError = new IOException();
+            await first.DisableAsync();
+            Assert.NotNull(first.LastAutoSaveError);
+        }
+        using var updated = Create("next");
+        Assert.False(updated.IsEnabled);
+        Assert.True(updated.HasCapture);
+        await Assert.ThrowsAsync<OwnerDiagnosticsException>(() => updated.ExportAsync("wrong"));
+    }
+
+    [Fact]
+    public async Task RestoreFailureDoesNotBreakStartupAndCanBeTurnedOff()
+    {
+        using (var first = Create()) await first.EnableAsync(Password);
+        var blocked = Path.Combine(_root, "not-a-directory");
+        await File.WriteAllTextAsync(blocked, "");
+        using var updated = new OwnerDiagnosticsService(_storage, _ => false, blocked, preferences: _preferences);
+        Assert.False(updated.IsEnabled);
+        Assert.NotNull(updated.ModeWarning);
+        updated.Disable();
+        Assert.Null(updated.ModeWarning);
+        using var next = Create();
+        Assert.False(next.IsEnabled);
+    }
+
+    [Fact]
+    public async Task SettingWriteFailureStopsRecordingAndAllowsRetry()
+    {
+        using var service = Create();
+        await service.EnableAsync(Password);
+        _preferences.FailWrites = true;
+        service.Disable();
+        Assert.False(service.IsEnabled);
+        Assert.NotNull(service.ModeWarning);
+        _preferences.FailWrites = false;
+        service.Disable();
+        Assert.Null(service.ModeWarning);
+        using var next = Create();
+        Assert.False(next.IsEnabled);
     }
 
     [Fact]
@@ -237,6 +313,7 @@ public sealed class OwnerDiagnosticsServiceTests : IDisposable
     {
         using var service = Create();
         await Assert.ThrowsAsync<OwnerDiagnosticsException>(() => service.EnableAsync("wrong"));
+        Assert.Empty(_preferences.Values);
         Assert.False(service.IsEnabled);
         Assert.Null(service.Capture);
         Assert.False(Directory.Exists(_root));
@@ -251,12 +328,13 @@ public sealed class OwnerDiagnosticsServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task RestartLeavesModeOffButRetainsStoppedCaptureForPasswordGatedExport()
+    public async Task RestartAfterExplicitDisableRetainsStoppedCaptureForPasswordGatedExport()
     {
         using (var first = Create())
         {
             await SeedAsync(first);
             Assert.True(first.IsEnabled);
+            first.Disable();
         }
         using var restarted = Create();
         Assert.False(restarted.IsEnabled);
@@ -358,6 +436,7 @@ public sealed class OwnerDiagnosticsServiceTests : IDisposable
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.EnableAsync(Password, cancellation.Token));
+        Assert.Empty(_preferences.Values);
         Assert.False(service.IsEnabled);
         Assert.False(Directory.Exists(_root));
     }
@@ -422,6 +501,19 @@ public sealed class OwnerDiagnosticsServiceTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
+
+    private sealed class TestPreferences : IPreferences
+    {
+        public readonly Dictionary<string, object> Values = [];
+        public bool FailWrites;
+        public T Get<T>(string key, T defaultValue, string sharedName = null)
+            => Values.TryGetValue(key, out var value) ? (T)value : defaultValue;
+        public void Set<T>(string key, T value, string sharedName = null)
+        {
+            if (FailWrites) throw new IOException();
+            Values[key] = value;
+        }
     }
 
     private sealed class TestStorage : ILogStorage
@@ -498,7 +590,7 @@ public sealed class OwnerDiagnosticsServiceTests : IDisposable
     {
         public int Starts, Stops;
         public TaskCompletionSource Stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public string AppVersion => "test";
+        public string AppVersion { get; init; } = "test";
         public string BuildNumber => "1";
         public bool IsInForeground => true;
         public bool SupportsDynamicColor => false;
