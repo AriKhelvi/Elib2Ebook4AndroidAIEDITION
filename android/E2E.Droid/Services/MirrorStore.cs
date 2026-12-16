@@ -20,7 +20,11 @@ public sealed class MirrorStore
         _registry = registry;
         try
         {
-            _registry.ReplaceBindings(JsonSerializer.Deserialize<SiteMirrorBinding[]>(_preferences.Get(PreferenceKey, "[]")) ?? []);
+            var bindings = JsonSerializer.Deserialize<List<SiteMirrorBinding>>(_preferences.Get(PreferenceKey, "[]")) ?? [];
+            // Даже неактивное зеркало меняет сайт и выбор аккаунта для прямых ссылок.
+            if (bindings.RemoveAll(binding => IsMyNovels(binding?.MirrorOrigin)) > 0)
+                LoadWarning = "MyNovels теперь поддерживается отдельно. Старая привязка зеркала отключена. Для входа выберите mynovels.me во вкладке «Сайты».";
+            _registry.ReplaceBindings(bindings);
         }
         catch (Exception error) when (error is JsonException or ArgumentException or UriFormatException)
         {
@@ -28,6 +32,8 @@ public sealed class MirrorStore
             LoadWarning = "Не удалось прочитать настройки зеркал. Проверьте их и добавьте заново; исходная запись сохранена.";
         }
     }
+
+    private static bool IsMyNovels(string url) => CredentialStore.NormalizeHost(url)?.TrimEnd('.') == "mynovels.me";
 
     public void Save(string canonicalUrl, string mirrorUrl, bool trustCredentials, bool active = true, string editingId = null)
     {
@@ -37,7 +43,7 @@ public sealed class MirrorStore
         var builtIn = false;
         try { GetterResolver.CanonicalSite(mirror); builtIn = true; }
         catch (ArgumentException) { }
-        if (builtIn && _registry.Canonicalize(mirror) == mirror)
+        if (IsMyNovels(mirror.AbsoluteUri) || (builtIn && _registry.Canonicalize(mirror) == mirror))
             throw new ArgumentException("Этот адрес уже относится к встроенному загрузчику. Используйте его напрямую.");
         var values = Bindings.ToList();
         var editing = editingId == null ? null : values.FirstOrDefault(x => x.Id == editingId)

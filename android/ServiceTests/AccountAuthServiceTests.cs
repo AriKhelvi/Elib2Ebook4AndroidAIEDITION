@@ -211,6 +211,39 @@ public sealed class AccountAuthServiceTests
     }
 
     [Fact]
+    public async Task MyNovelsRequiresReturnFromRulateAndPreservesBothAccounts()
+    {
+        GetterResolver.Configure(["Elib2Ebook.ExternalServices.Rulate"]);
+        SupportedSites.Configure([]);
+        try
+        {
+            const string site = "mynovels.me";
+            const string rulate = "tl.rulate.ru";
+            var fixture = new Fixture("{}");
+            var original = await fixture.Store.SaveAccountAsync(rulate, new("reader", "test-password"));
+            Assert.True(AccountAuthService.Supports(site));
+            Assert.Equal(site, GetterResolver.CredentialHost(new Uri("https://mynovels.me/book/9")));
+            Assert.Equal(rulate, GetterResolver.CredentialHost(new Uri("https://tl.rulate.ru/book/9")));
+
+            fixture.Browser.Session = BrowserSnapshot("https://tl.rulate.ru");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.SignInAsync(site, null));
+            Assert.Empty(await fixture.Store.GetAccountsAsync(site));
+            Assert.False(fixture.Browser.Request.Matches(new Uri("https://tl.rulate.ru/")));
+
+            fixture.Browser.Session = BrowserSnapshot("https://mynovels.me");
+            var added = await fixture.Service.SignInAsync(site, null);
+            Assert.Equal("https://mynovels.me/", fixture.Browser.Request.Origin.AbsoluteUri);
+            Assert.Equal(added.Id, (await fixture.Store.GetActiveAccountAsync(site)).Id);
+            Assert.Equal(original.Id, (await fixture.Store.GetActiveAccountAsync(rulate)).Id);
+        }
+        finally
+        {
+            GetterResolver.Configure([]);
+            SupportedSites.Configure([]);
+        }
+    }
+
+    [Fact]
     public async Task CatalogSiteWithoutProfileAdapterSavesSeparateProtectedBrowserSession()
     {
         SupportedSites.Configure([]);

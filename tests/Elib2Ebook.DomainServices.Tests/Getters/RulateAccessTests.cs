@@ -13,6 +13,57 @@ public class RulateAccessTests
     private const string Readable = "<a class='btn btn-small btn-info' href='/book/1/1/ready' title='Получить готовый перевод.'>читать</a>";
     private const string Price = "<input type='checkbox' name='chapter[]' data-price='6' data-cents='600'>";
 
+    [Fact]
+    public async Task MyNovelsUsesItsOwnCatalogAndIgnoresStatusLikesAndLockedChapters()
+    {
+        var handler = new FakeHandler(_ => """
+            <meta property="book:author" content="А &amp; Б">
+            <h1 class="bk-title"><span itemprop="name">Название</span></h1>
+            <div id="Info"><div id="book-page-description"><p>Аннотация</p></div></div>
+            <table id="Chapters">
+              <tr data-id="15">
+                <td class="t c-st-2"><span class="c-st-sr">Редактируется: </span>
+                  <a href="/book/28/15/ready_new">Глава 15</a><span class="c-likes-inline">7</span>
+                  <a class="c-com-inline" href="/book/28/15/ready_new#comments">1</a></td>
+                <td class="c-read"><a href="/book/28/15/ready_new" title="Читать главу.">читать</a></td>
+              </tr>
+              <tr data-id="16"><td class="t"><a href="/book/28/16/ready_new">Глава 16</a></td>
+                <td class="c-read"><span class="disabled" title="Вы не можете читать эту главу.">читать</span></td>
+              </tr>
+            </table>
+            """);
+        var log = new WarningLogger();
+        using var getter = CreateGetter("mynovels.me", new Options(), handler, log);
+        await getter.Init();
+        var link = new Uri("https://mynovels.me/book/28/15/ready_new?x=1");
+        Assert.True(getter.IsSameUrl(link));
+        Assert.False(getter.IsSameUrl(new Uri("https://tl.rulate.ru/book/28")));
+        using var book = await getter.Get(link);
+
+        Assert.Equal("Название", book.Title);
+        Assert.Equal("А & Б", book.Author.Name);
+        Assert.Equal("<p>Аннотация</p>", book.Annotation);
+        Assert.Equal("Глава 15", Assert.Single(book.Chapters).Title);
+        Assert.Equal("https://mynovels.me/book/28", book.Url.AbsoluteUri);
+        Assert.Equal(new[] { "https://mynovels.me/book/28", "https://mynovels.me/book/28/15/readyajax" },
+            handler.Requests.Select(uri => uri.AbsoluteUri));
+        Assert.Contains("Глава 16", Assert.Single(log.Warnings));
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/book/")]
+    [InlineData("/book/abc")]
+    [InlineData("/users/123")]
+    public async Task MyNovelsRequiresBookLinkBeforeFetchingPages(string path)
+    {
+        var handler = new FakeHandler(_ => "");
+        using var getter = CreateGetter("mynovels.me", new Options(), handler, new WarningLogger());
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => getter.Get(new Uri("https://mynovels.me" + path)));
+        Assert.Contains("ссылку", error.Message);
+        Assert.Empty(handler.Requests);
+    }
+
     [Theory]
     [InlineData("tl.rulate.ru", false)]
     [InlineData("tl.rulate.ru", true)]
@@ -141,7 +192,12 @@ public class RulateAccessTests
     private static RulateGetterBase CreateGetter(string host, Options options, HttpMessageHandler handler, ILogger logger)
     {
         var config = new BookGetterConfig(options, new HttpClient(handler), new CookieContainer(), TempFolderFactory.Create(null), logger);
-        return host == "bllate.org" ? new BllateGetter(config) : new RulateGetter(config);
+        return host switch
+        {
+            "bllate.org" => new BllateGetter(config),
+            "mynovels.me" => new MyNovelsGetter(config),
+            _ => new RulateGetter(config)
+        };
     }
 
     private static string Page(params string[] rows)

@@ -53,7 +53,9 @@ public class SiteDiagnosticCatalogTests
             "https://tl.rulate.ru/book/209502",
             "https://litnet.com/ru/book/v-obyatiyah-krasnoi-planety-b640815",
             // Пример сносок из экспорта жалоб 03.12; публичный HTML проверен 05.12.2026.
-            "https://fanfics.me/fic241539"
+            "https://fanfics.me/fic241539",
+            // 16.12.2026 — открытая книга из блока обновлений на главной MyNovels.
+            "https://mynovels.me/book/9"
         ];
 
         foreach (var example in SiteDiagnosticCatalog.Samples.Where(test => test.BookUrl != null))

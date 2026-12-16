@@ -74,6 +74,19 @@ public class RulateContentTests
         Assert.Equal("<p>Текст главы.</p>", Assert.Single(book.Chapters).Content);
     }
 
+    [Theory]
+    [InlineData("mynovels.me", false)]
+    [InlineData("tl.rulate.ru", true)]
+    public async Task MyNovelsStripsOnlyItsOwnChapterFooter(string host, bool keepLink)
+    {
+        var link = $"https://{host}/book/129557/123";
+        var config = new BookGetterConfig(new Options(), new HttpClient(new FakeHandler($"<p>Текст.</p><p>{link}</p>")),
+            new CookieContainer(), TempFolderFactory.Create(null), NullLogger.Instance);
+        using var getter = new MyNovelsGetter(config);
+        using var book = await getter.Get(new Uri("https://mynovels.me/book/129557"));
+        Assert.Equal(keepLink ? $"<p>Текст.</p><p>{link}</p>" : "<p>Текст.</p>", Assert.Single(book.Chapters).Content);
+    }
+
     private static RulateGetterBase CreateGetter(string content, bool mirror = false)
     {
         var config = new BookGetterConfig(new Options(), new HttpClient(new FakeHandler(content)),

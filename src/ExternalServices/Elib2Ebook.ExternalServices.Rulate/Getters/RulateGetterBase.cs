@@ -23,12 +23,16 @@ public abstract class RulateGetterBase(BookGetterConfig config) : GetterBase(con
         => url.Segments.Length == 3 ? base.GetId(url) : url.GetSegment(2);
 
     protected abstract string Mature { get; }
+    protected virtual string DefaultAuthor => "rulate";
+
+    protected virtual IEnumerable<string> ChapterSourceHosts => [SystemUrl.Host, "tl.rulate.ru", "bllate.org", "mlate.ru", "erolate.com"];
 
     public override async Task Init()
     {
         await base.Init();
         Config.Client.DefaultRequestHeaders.Add("X-Requested-With", "XMLHttpRequest");
-        Config.CookieContainer.Add(SystemUrl, new Cookie("mature", Mature));
+        if (!string.IsNullOrEmpty(Mature))
+            Config.CookieContainer.Add(SystemUrl, new Cookie("mature", Mature));
     }
 
     public override async Task Authorize()
@@ -147,7 +151,7 @@ public abstract class RulateGetterBase(BookGetterConfig config) : GetterBase(con
             Chapters = await FillChapters(doc, url, bookId),
             Title = GetTitle(doc),
             Author = GetAuthor(doc),
-            Annotation = doc.QuerySelector("#Info div.btn-toolbar + div")?.InnerHtml
+            Annotation = (doc.QuerySelector("#book-page-description") ?? doc.QuerySelector("#Info div.btn-toolbar + div"))?.InnerHtml
         };
 
         return book;
@@ -155,13 +159,14 @@ public abstract class RulateGetterBase(BookGetterConfig config) : GetterBase(con
 
     private static string GetTitle(HtmlDocument doc)
     {
+        var heading = doc.GetTextBySelector("h1.bk-title span[itemprop=name]")?.Trim();
+        if (!string.IsNullOrEmpty(heading)) return heading;
         var match = Regex.Match(doc.ParsedText, "t_title: '(?<title>.*?)',");
         return match.Success ? match.Groups["title"].Value : doc.GetTextBySelector("h1");
     }
 
     private Author GetAuthor(HtmlDocument doc)
     {
-        var def = new Author("rulate");
         foreach (var p in doc.QuerySelectorAll("#Info p"))
         {
             var strong = p.QuerySelector("strong");
@@ -170,7 +175,7 @@ public abstract class RulateGetterBase(BookGetterConfig config) : GetterBase(con
                 var em = p.QuerySelector("em");
                 if (em == null)
                 {
-                    return def;
+                    break;
                 }
 
                 var a = em.QuerySelector("a[href]");
@@ -180,7 +185,8 @@ public abstract class RulateGetterBase(BookGetterConfig config) : GetterBase(con
             }
         }
 
-        return def;
+        var author = doc.DocumentNode.SelectSingleNode("//meta[@property='book:author']")?.GetAttributeValue("content", "");
+        return new Author(string.IsNullOrWhiteSpace(author) ? DefaultAuthor : HttpUtility.HtmlDecode(author).Trim());
     }
 
     private Task<TempFile> GetCover(HtmlDocument doc, Uri bookUri)
@@ -268,7 +274,7 @@ public abstract class RulateGetterBase(BookGetterConfig config) : GetterBase(con
             throw new InvalidOperationException($"Не найден текст доступной главы {chapterId}. Неполная книга не будет сохранена.");
         }
         // Ответ зеркала может содержать служебный адрес той же главы на основном домене.
-        var sources = new[] { SystemUrl.Host, "tl.rulate.ru", "bllate.org", "mlate.ru", "erolate.com" }
+        var sources = ChapterSourceHosts
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(host => new Uri($"https://{host}/book/{bookId}/{chapterId}")).ToArray();
         ChapterContentCleaner.RemoveTrailingSourceLink(content, sources);
@@ -295,16 +301,22 @@ public abstract class RulateGetterBase(BookGetterConfig config) : GetterBase(con
         // Ссылка в названии и цена есть и у закрытых, и у доступных глав.
         // Пропускаем запрос только по явному сообщению сайта об отсутствии доступа.
         return row.QuerySelectorAll(".disabled[title]").Any(node =>
-            string.Equals(HttpUtility.HtmlDecode(node.GetAttributeValue("title", "")).Trim(),
-                "Вы не можете скачивать перевод этой главы.", StringComparison.OrdinalIgnoreCase));
+        {
+            var title = HttpUtility.HtmlDecode(node.GetAttributeValue("title", "")).Trim();
+            return title.Equals("Вы не можете скачивать перевод этой главы.", StringComparison.OrdinalIgnoreCase) ||
+                   title.Equals("Вы не можете читать эту главу.", StringComparison.OrdinalIgnoreCase);
+        });
     }
 
     private static bool HasEnabledReadAction(HtmlNode row)
         => row.QuerySelectorAll("input[name]").Any(node => IsEnabled(node) &&
-                   node.GetAttributeValue("name", "") == "download_chapter[]") ||
-               row.QuerySelectorAll("a[title]").Any(node => IsEnabled(node) &&
-                   string.Equals(HttpUtility.HtmlDecode(node.GetAttributeValue("title", "")).Trim(),
-                       "Получить готовый перевод.", StringComparison.OrdinalIgnoreCase));
+               node.GetAttributeValue("name", "") == "download_chapter[]") ||
+           row.QuerySelectorAll("a[title]").Any(node =>
+           {
+               var title = HttpUtility.HtmlDecode(node.GetAttributeValue("title", "")).Trim();
+               return IsEnabled(node) && (title.Equals("Получить готовый перевод.", StringComparison.OrdinalIgnoreCase) ||
+                                          title.Equals("Читать главу.", StringComparison.OrdinalIgnoreCase));
+           });
 
     private static bool IsEnabled(HtmlNode node)
         => node.Attributes["disabled"] == null &&
@@ -352,8 +364,11 @@ public abstract class RulateGetterBase(BookGetterConfig config) : GetterBase(con
                 chapterIds.Add(id);
                 var denied = HasExplicitDenial(row);
                 var enabled = HasEnabledReadAction(row);
+                // В новой таблице рядом с названием есть статус редактирования и счётчики реакций.
+                var title = row.GetTextBySelector("td.t a[href]:not(.c-com-inline)")?.Trim();
+                if (string.IsNullOrEmpty(title)) title = row.GetTextBySelector("td.t");
                 // Конфликт проверяем через API: нельзя ни пропустить текст, ни взять старый из кэша.
-                pageChapters.Add(new TocChapter(id, row.GetTextBySelector("td.t"), denied && !enabled, enabled && !denied));
+                pageChapters.Add(new TocChapter(id, title, denied && !enabled, enabled && !denied));
             }
 
             if (Config.Logger.IsEnabled(LogLevel.Debug))

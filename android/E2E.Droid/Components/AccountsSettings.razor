@@ -84,7 +84,14 @@
                     @if (BrowserSupported)
                     {
                         <button type="button" class="btn btn-tonal" disabled="@_browserBusy" @onclick="SignInThroughSite"><Icon Name="globe" Size="18" />@(_browserBusy ? "Открыт браузер…" : "Открыть сайт во встроенном браузере")</button>
-                        <p class="card-note">Войдите на сайте и нажмите «Перехватить токен» вверху браузера. Приложение сохранит сеанс. Пароль из формы не считывается.</p>
+                        @if (EditingHost == "mynovels.me")
+                        {
+                            <p class="card-note">Войдите на MyNovels. Можно выбрать «Войти через Rulate». Дождитесь возврата на mynovels.me и нажмите «Перехватить токен». Вход в MyNovels сохраняется отдельно.</p>
+                        }
+                        else
+                        {
+                            <p class="card-note">Войдите на сайте и нажмите «Перехватить токен» вверху браузера. Приложение сохранит сеанс. Пароль из формы не считывается.</p>
+                        }
                         @if (_selectedMirror != null && AccountAuthService.SupportsBrowserMirror(EditingHost))
                         {
                             <p class="card-note">Вход откроется на @(new Uri(_selectedMirror.MirrorOrigin).Authority).</p>

@@ -62,6 +62,39 @@ public sealed class MirrorStoreTests
         Assert.Equal("{broken}", preferences.Get("UserSiteMirrorsV1", ""));
     }
 
+    [Theory]
+    [InlineData("https://mynovels.me/", true)]
+    [InlineData("https://WWW.MyNovels.me/", false)]
+    [InlineData("https://mynovels.me./", true)]
+    public void OldMyNovelsMirrorCannotRedirectBooksOrCredentials(string origin, bool active)
+    {
+        var preferences = new RateLimitFixture.Preferences();
+        var registry = new SiteMirrorRegistry();
+        var legacy = new SiteMirrorBinding("old", "https://tl.rulate.ru/", origin, active, true);
+        var other = new SiteMirrorBinding("keep", "https://legacy-catalog.example/", "https://mynovels.me.example/", true);
+        var original = System.Text.Json.JsonSerializer.Serialize(new[] { legacy, other });
+        preferences.Set("UserSiteMirrorsV1", original);
+
+        var store = new MirrorStore(preferences, registry);
+
+        var book = new Uri(origin + "book/9");
+        Assert.Equal(book, registry.Canonicalize(book));
+        Assert.Null(registry.Resolve(book));
+        Assert.Null(registry.Resolve(new Uri(legacy.CanonicalOrigin)));
+        Assert.Equal(other, Assert.Single(store.Bindings));
+        Assert.Contains("mynovels.me", store.LoadWarning);
+        Assert.Equal(original, preferences.Get("UserSiteMirrorsV1", ""));
+    }
+
+    [Fact]
+    public void MyNovelsWithWwwCannotBeAddedBackAsMirror()
+    {
+        using var fixture = RateLimitFixture.Use();
+        var store = new MirrorStore(new RateLimitFixture.Preferences(), new SiteMirrorRegistry());
+        Assert.Throws<ArgumentException>(() => store.Save(RateLimitFixture.Site, "https://www.mynovels.me", true));
+        Assert.Empty(store.Bindings);
+    }
+
     [Fact]
     public void EditingReplacesOldOriginWithSameIdentityAndOneNotification()
     {

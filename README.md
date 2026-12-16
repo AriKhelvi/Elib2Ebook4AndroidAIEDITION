@@ -108,6 +108,7 @@ https://mangamammy.ru/
 https://mir-knig.com/
 https://mlate.ru/
 https://mybook.ru/
+https://mynovels.me/
 https://neobook.org/
 https://novelhall.com/
 https://noveltranslate.com/

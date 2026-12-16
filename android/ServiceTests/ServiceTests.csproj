@@ -20,6 +20,7 @@
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Freedom/Elib2Ebook.ExternalServices.Freedom.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Boovel/Elib2Ebook.ExternalServices.Boovel.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Jaomix/Elib2Ebook.ExternalServices.Jaomix.csproj" />
+    <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Rulate/Elib2Ebook.ExternalServices.Rulate.csproj" />
     <Using Include="Xunit" />
     <Using Include="Microsoft.Maui.ApplicationModel" />
     <Using Include="Microsoft.Maui.Storage" />

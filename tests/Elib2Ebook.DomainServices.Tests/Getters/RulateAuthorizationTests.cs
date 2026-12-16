@@ -14,6 +14,21 @@ public class RulateAuthorizationTests
     private const string Guest = Meta + "<form>" + Fields + "</form>";
     private const string SignedIn = Meta + "<header><a href='/user/profile'>Мой профиль</a></header>";
 
+    [Fact]
+    public async Task MyNovelsLoginStaysOnItsOwnHostEvenWhenRulateSignInIsOffered()
+    {
+        var handler = new FakeHandler(Guest + "<a href='/oauth/login'>Войти через Rulate</a>", SignedIn);
+        var config = new BookGetterConfig(new Options { Login = "test-login", Password = "test-password" },
+            new HttpClient(handler), new CookieContainer(), TempFolderFactory.Create(null), new RecordingLogger());
+        using var getter = new MyNovelsGetter(config);
+
+        await getter.Init();
+        await getter.Authorize();
+
+        Assert.Single(handler.PostedBodies);
+        Assert.Equal(new[] { "https://mynovels.me/", "https://mynovels.me/" }, handler.Urls);
+    }
+
     [Theory]
     [InlineData("tl.rulate.ru", "<meta name='csrf-token' content='test-token'><form>" + Fields + "</form>", "test-token")]
     [InlineData("bllate.org", "<form><input type='hidden' name='csrf_token' value='test&amp;token'>" + Fields + "</form>", "test&token")]
@@ -149,10 +164,12 @@ public class RulateAuthorizationTests
     private sealed class FakeHandler(string main, string posted, string verified = null, HttpStatusCode status = HttpStatusCode.OK) : HttpMessageHandler
     {
         public List<string> PostedBodies { get; } = [];
+        public List<string> Urls { get; } = [];
         public int GetRequests { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Urls.Add(request.RequestUri!.AbsoluteUri);
             string body;
             if (request.Method == HttpMethod.Post)
             {
