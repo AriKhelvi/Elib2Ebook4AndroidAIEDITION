@@ -67,6 +67,9 @@ public class Options
     [Option("no-image", Required = false, HelpText = "Не загружать картинки")]
     public bool NoImage { get; set; }
 
+    [Option("simple-epub", HelpText = "Упрощённый EPUB без встроенных шрифтов и заданного цвета текста")]
+    public bool SimpleEpub { get; set; }
+
     /// <summary>Для отдельного поста Boosty: собрать также связанные посты того же автора.</summary>
     [Option("boosty-follow-post-links", HelpText = "Рекурсивно собрать ссылки на посты того же автора Boosty")]
     public bool BoostyFollowPostLinks { get; set; }

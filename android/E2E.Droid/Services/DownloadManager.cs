@@ -622,7 +622,7 @@ public sealed class DownloadManager(
                     await ChapterTextCache.MigrateAsync(Path.Combine(FileSystem.CacheDirectory, "chapter-cache"),
                         options.ChapterCachePath, logger, ct);
                 DebugLine(job, $"Параметры ядра: формат {string.Join(",", options.Format)}, главы {options.Start?.ToString() ?? "-"}..{options.End?.ToString() ?? "-"}" +
-                               $" ({options.StartName ?? "-"}..{options.EndName ?? "-"}), без картинок {options.NoImage}, обложка {options.Cover}, " +
+                               $" ({options.StartName ?? "-"}..{options.EndName ?? "-"}), упрощённый EPUB {options.SimpleEpub}, без картинок {options.NoImage}, обложка {options.Cover}, " +
                                $"доп. файлы {options.Additional} [{string.Join(",", options.AdditionalTypes ?? [])}], связанные посты Boosty {options.BoostyFollowPostLinks}, таймаут {options.Timeout} с, " +
                                $"режим задержки {options.DelayMode}, своя задержка {options.CustomDelaySeconds} с, прокси {DiagnosticsRunner.MaskProxy(options.Proxy)}, логин {(options.Login != null ? "задан" : "нет")}");
                 DebugLine(job, $"Способ входа: {(options.LitnetSessionProvider != null ? "браузер Litnet" : options.SiteSession?.Kind ?? (options.Login != null ? "логин и пароль" : "без входа"))}; " +
@@ -929,10 +929,12 @@ public sealed class DownloadManager(
         var separateEditions = request.SeparateEditions && BookEditionService.CanLookup(request.CanonicalUrl(url));
         if (separateEditions) additionalTypes.RemoveAll(type => type == AdditionalTypeEnum.Audio);
 
+        var formats = request.FormatsFor(url);
         var options = new Options
         {
             Url = [request.CanonicalUrl(url)],
-            Format = request.FormatsFor(url),
+            Format = formats,
+            SimpleEpub = formats.Contains("epub") && settings.SimpleEpub,
             Login = browserLogin ? null : NullIfEmpty(credential?.Login),
             Password = browserLogin ? null : credential?.Password,
             SiteSession = browserLogin || credential?.Session == null ? null :
@@ -945,7 +947,7 @@ public sealed class DownloadManager(
             Delay = settings.Delay,
             DelayMode = settings.DelayMode,
             CustomDelaySeconds = settings.CustomDelaySeconds,
-            NoImage = request.NoImage && !request.FormatsFor(url).Contains("cbz"),
+            NoImage = request.NoImage && !formats.Contains("cbz"),
             BoostyFollowPostLinks = request.BoostyFollowPostLinks && IsBoostyPostUrl(request, url),
             Start = request.Start,
             End = request.End,

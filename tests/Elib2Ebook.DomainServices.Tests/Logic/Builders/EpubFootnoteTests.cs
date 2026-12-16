@@ -17,8 +17,10 @@ public sealed class EpubFootnoteTests
     private static readonly XNamespace Xhtml = "http://www.w3.org/1999/xhtml";
     private static readonly XNamespace Epub = "http://www.idpf.org/2007/ops";
 
-    [Fact]
-    public async Task YandexNotesBecomeSemanticFootnotesWithReturnLinksAcrossChapters()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task YandexNotesBecomeSemanticFootnotesWithReturnLinksAcrossChapters(bool simpleEpub)
     {
         // Разметка из пользовательского EPUB; текст полностью синтетический.
         using var config = Config();
@@ -32,7 +34,7 @@ public sealed class EpubFootnoteTests
         };
         var original = book.Chapters.Select(chapter => chapter.Content).ToArray();
 
-        var docs = await Build(book, config.TempFolder.Path);
+        var docs = await Build(book, config.TempFolder.Path, simpleEpub);
 
         Assert.Equal(original, book.Chapters.Select(chapter => chapter.Content));
         var refs = docs.Values.SelectMany(doc => doc.Descendants(Xhtml + "a"))
@@ -75,10 +77,10 @@ public sealed class EpubFootnoteTests
 
     private static BookGetterConfig Config() => new(new Options(), new HttpClient(), new CookieContainer(), TempFolderFactory.Create(null), NullLogger.Instance);
 
-    private static async Task<Dictionary<string, XDocument>> Build(Book book, string folder)
+    private static async Task<Dictionary<string, XDocument>> Build(Book book, string folder, bool simpleEpub = false)
     {
         var output = Path.Combine(folder, "out");
-        await new EpubBuilder(new Options { SavePath = output, BookNamePattern = "notes" }, NullLogger.Instance).Build(book);
+        await new EpubBuilder(new Options { SavePath = output, BookNamePattern = "notes", SimpleEpub = simpleEpub }, NullLogger.Instance).Build(book);
         using var zip = ZipFile.OpenRead(Path.Combine(output, "notes.epub"));
         return zip.Entries.Where(entry => entry.FullName.Contains("chapter-", StringComparison.Ordinal) && entry.FullName.EndsWith(".html", StringComparison.Ordinal))
             .ToDictionary(entry => entry.FullName, entry => { using var input = entry.Open(); return XDocument.Load(input); });

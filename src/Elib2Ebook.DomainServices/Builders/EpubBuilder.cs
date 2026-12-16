@@ -23,6 +23,42 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
         return document;
     }
 
+    // В текст с сайта могут попасть собственные цвета, фон и шрифты.
+    // Сохраняем разметку главы, включая якоря, выделение и выравнивание стихов.
+    private static void SimplifyTextStyles(HtmlNode root)
+    {
+        var styled = root.Descendants().Where(n => n.NodeType == HtmlNodeType.Element &&
+            (n.HasAttributes || n.Name is "style" or "link" or "basefont" or "font"));
+        foreach (var node in styled.ToArray())
+        {
+            // У встроенных иллюстраций и формул цвета и размеры могут быть частью изображения.
+            if (node.AncestorsAndSelf().Any(n => n.Name is "svg" or "math")) continue;
+            if (node.Name is "style" or "link" or "basefont")
+            {
+                ChapterContentCleaner.RemoveNodePreservingAnchors(node);
+                continue;
+            }
+            if (node.Name == "font")
+            {
+                node.Name = "span";
+                node.Attributes.Remove("size");
+                node.Attributes.Remove("face");
+            }
+            node.Attributes.Remove("color");
+            node.Attributes.Remove("bgcolor");
+            node.Attributes.Remove("background");
+            // Размер встроенного значка или формулы может быть задан только в style.
+            if (node.Name == "img" || node.Attributes["style"] is not { } style) continue;
+            var kept = style.Value.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Where(declaration => declaration.Split(':', 2)[0].Trim().ToLowerInvariant() is
+                    "text-align" or "font-style" or "font-weight" or "text-decoration" or
+                    "vertical-align" or "white-space" or "display" or "visibility");
+            var value = string.Join("; ", kept);
+            if (value.Length == 0) style.Remove();
+            else style.Value = value;
+        }
+    }
+
     /// <summary>
     /// Создание Xhtml документа из кода части
     /// </summary>
@@ -152,6 +188,7 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
         {
             var chapter = item.Chapter;
             var document = ParseContent(chapter.Content);
+            if (Options.SimpleEpub) SimplifyTextStyles(document.DocumentNode);
             foreach (var note in document.DocumentNode.Descendants().Where(BookFootnotes.IsNote))
                 if (note.Name is "div" or "section") note.Name = "aside";
             foreach (var image in chapter.Images)
@@ -172,8 +209,8 @@ public class EpubBuilder(Options options, ILogger logger) : BuilderBase(options,
                 ApplyPattern(pattern, chapter.Title, document.DocumentNode.InnerHtml), item.Id);
         }
 
-        WithFiles(writer, Options.ResourcesPath, "*.ttf");
-        WithFiles(writer, Options.ResourcesPath, "*.css");
+        if (!Options.SimpleEpub) WithFiles(writer, Options.ResourcesPath, "*.ttf");
+        WithFiles(writer, Options.SimpleEpub ? $"{Options.ResourcesPath}/Simple" : Options.ResourcesPath, "*.css");
     }
 
     protected override async Task BuildInternal(Book book, string fileName)

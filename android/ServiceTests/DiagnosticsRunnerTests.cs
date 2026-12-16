@@ -365,7 +365,7 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         var item = new SiteDiagnosticCase("case", "example.test", "https://example.test/book/1", null, null, images, chapter);
         var options = (Elib2Ebook.DomainServices.Configs.Options)typeof(DiagnosticsRunner)
             .GetMethod("CreateSiteProbeOptions", BindingFlags.Static | BindingFlags.NonPublic)!
-            .Invoke(null, [item, _root, new AppSettings { Timeout = 240, Images = true, Cover = true, Additional = true }])!;
+            .Invoke(null, [item, _root, new AppSettings { Timeout = 240, Images = true, Cover = true, Additional = true, SimpleEpub = true }])!;
 
         Assert.Null(options.Login);
         Assert.Null(options.Password);
@@ -375,6 +375,7 @@ public sealed class DiagnosticsRunnerTests : IDisposable
         Assert.Equal(chapter, options.End);
         Assert.Equal(60, options.Timeout);
         Assert.Equal(!images, options.NoImage);
+        Assert.Equal(!images, options.SimpleEpub);
         Assert.False(options.Cover);
         Assert.False(options.Additional);
         Assert.False(options.AllowAudioDownload);

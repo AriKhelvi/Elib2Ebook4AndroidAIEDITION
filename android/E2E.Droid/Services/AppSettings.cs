@@ -168,6 +168,13 @@ public sealed class AppSettings
         set => Set(nameof(BookNamePattern), string.IsNullOrWhiteSpace(value) ? DefaultBookNamePattern : value.Trim());
     }
 
+    /// <summary>В EPUB шрифт и цвет текста определяет читалка.</summary>
+    public bool SimpleEpub
+    {
+        get => P.Get(nameof(SimpleEpub), false);
+        set => Set(nameof(SimpleEpub), value);
+    }
+
     /// <summary>Иллюстрации в главах. Выключено — как --no-image; встроенная обложка EPUB/FB2 остаётся.</summary>
     public bool Images
     {

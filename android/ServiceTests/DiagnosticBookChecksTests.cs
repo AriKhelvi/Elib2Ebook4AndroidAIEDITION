@@ -10,13 +10,19 @@ public sealed class DiagnosticBookChecksTests : IDisposable
 
     public DiagnosticBookChecksTests() => Directory.CreateDirectory(_directory);
 
-    [Fact]
-    public async Task ActualBuildersPassOfflineUnicodeAndImageCheck()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActualBuildersPassOfflineUnicodeAndImageCheck(bool simpleEpub)
     {
-        var result = await DiagnosticBookChecks.RunSelfTestAsync(_directory, CancellationToken.None);
+        var result = await DiagnosticBookChecks.RunSelfTestAsync(_directory, CancellationToken.None, simpleEpub);
         Assert.NotEmpty(result);
         Assert.All(result, check => Assert.True(check.Passed, check.Message));
         Assert.Equal(2, result.Count(check => check.Message.Contains("emoji")));
+
+        using var epub = ZipFile.OpenRead(Directory.GetFiles(_directory, "*.epub", SearchOption.AllDirectories).Single());
+        Assert.Equal(!simpleEpub, epub.Entries.Any(entry => entry.Name.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase)));
+        Assert.Contains(epub.Entries, entry => entry.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && entry.Length > 0);
     }
 
     [Theory]

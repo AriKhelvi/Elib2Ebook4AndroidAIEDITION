@@ -239,7 +239,7 @@ public static class DiagnosticBookChecks
         return (Uri.UnescapeDataString(target.AbsolutePath.TrimStart('/')), Uri.UnescapeDataString(target.Fragment.TrimStart('#')));
     }
 
-    public static async Task<IReadOnlyList<DiagnosticCheck>> RunSelfTestAsync(string work, CancellationToken ct)
+    public static async Task<IReadOnlyList<DiagnosticCheck>> RunSelfTestAsync(string work, CancellationToken ct, bool simpleEpub = false)
     {
         const string title = "Самопроверка 🐠 👩🏽‍💻";
         const string marker = "Проверка кириллицы, emoji 😀 и сохранности текста";
@@ -259,7 +259,7 @@ public static class DiagnosticBookChecks
         {
             ct.ThrowIfCancellationRequested();
             var output = Path.Combine(work, format);
-            var options = new Options { SavePath = output, BookNamePattern = "{Book.Title}" };
+            var options = new Options { SavePath = output, BookNamePattern = "{Book.Title}", SimpleEpub = format == "epub" && simpleEpub };
             BuilderBase builder = format == "fb2" ? new Fb2Builder(options, NullLogger.Instance) : new EpubBuilder(options, NullLogger.Instance);
             await builder.Build(book);
             ct.ThrowIfCancellationRequested();

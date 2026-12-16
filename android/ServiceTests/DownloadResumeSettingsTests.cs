@@ -99,6 +99,44 @@ public class DownloadResumeSettingsTests
         }
     }
 
+    [Fact]
+    public void SimpleEpubUsesCurrentSavedSettingOnRetryAndOnlyForEpub()
+    {
+        var previous = Preferences.Default;
+        var previousData = FileSystem.AppDataDirectory;
+        try
+        {
+            Preferences.Default = new MemoryPreferences();
+            FileSystem.AppDataDirectory = Path.Combine(Path.GetTempPath(), "epub-settings-" + Guid.NewGuid().ToString("N"));
+            const string url = "https://tl.rulate.ru/book/1";
+            var settings = new AppSettings();
+            var manager = new DownloadManager(settings, null, null, null, null);
+            var method = typeof(DownloadManager).GetMethod("BuildOptions", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Options Build(DownloadRequest request) => (Options)method.Invoke(manager, [request, url, FileSystem.AppDataDirectory])!;
+            var initial = new DownloadRequest { Urls = [url], Formats = ["epub"] };
+            Assert.False(Build(initial).SimpleEpub);
+
+            var record = new BookRecord { Url = url, Formats = ["epub", "fb2"] };
+            var retry = DownloadRequest.FromHistory(record, "fb2");
+            settings.SimpleEpub = true;
+            Assert.True(new AppSettings().SimpleEpub);
+            Assert.True(Build(initial).SimpleEpub);
+            var options = Build(retry);
+            Assert.True(options.SimpleEpub);
+            Assert.False(options.NoImage);
+            Assert.Equal(record.Formats, options.Format);
+            Assert.False(Build(new DownloadRequest { Urls = [url], Formats = ["fb2", "txt"] }).SimpleEpub);
+
+            settings.SimpleEpub = false;
+            Assert.False(Build(retry).SimpleEpub);
+        }
+        finally
+        {
+            Preferences.Default = previous;
+            FileSystem.AppDataDirectory = previousData;
+        }
+    }
+
     private sealed class MemoryPreferences : IPreferences
     {
         private readonly Dictionary<string, object> _values = [];

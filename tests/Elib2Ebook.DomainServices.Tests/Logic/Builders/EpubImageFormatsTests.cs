@@ -15,8 +15,9 @@ public sealed class EpubImageFormatsTests
     [InlineData("avif", "image/avif")]
     [InlineData("jxl", "image/jxl")]
     [InlineData("png", "image/png")]
+    [InlineData("png", "image/png", true)]
     [InlineData("jpg", "image/jpeg")]
-    public async Task CoverAndChapterImageKeepTheirSourceFormatAndBytes(string extension, string mime)
+    public async Task CoverAndChapterImageKeepTheirSourceFormatAndBytes(string extension, string mime, bool simpleEpub = false)
     {
         var root = Path.Combine(Path.GetTempPath(), "e2e-epub-image-format-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -28,10 +29,10 @@ public sealed class EpubImageFormatsTests
             using var book = new Book(new Uri("https://example.test/book")) { Title = "Test", Author = new Author("Author") };
             book.Cover = await TempFile.Create(new Uri("https://example.test/cover." + extension), root, "cover." + extension, coverBytes);
             using var illustration = await TempFile.Create(new Uri("https://example.test/image." + extension), root, "image." + extension, imageBytes);
-            book.Chapters = [new Chapter { Title = "Chapter", Content = "<p>Text</p><img src='" + illustration.FullName + "'>", Images = [illustration] }];
+            book.Chapters = [new Chapter { Title = "Chapter", Content = "<p>Text</p><img style='width:1em' src='" + illustration.FullName + "'>", Images = [illustration] }];
             var output = Path.Combine(root, "out");
 
-            await new EpubBuilder(new Options { SavePath = output, BookNamePattern = "{Book.Title}" }, NullLogger.Instance).Build(book);
+            await new EpubBuilder(new Options { SavePath = output, BookNamePattern = "{Book.Title}", SimpleEpub = simpleEpub }, NullLogger.Instance).Build(book);
 
             using var zip = ZipFile.OpenRead(Path.Combine(output, "Test.epub"));
             var packageEntry = Assert.Single(zip.Entries, entry => entry.FullName.EndsWith(".opf"));
@@ -46,6 +47,8 @@ public sealed class EpubImageFormatsTests
             Assert.EndsWith(extension == "jpg" ? ".jpeg" : "." + extension, (string)cover.Attribute("href"));
             Assert.Equal(coverBytes, await Read(zip, (string)cover.Attribute("href")));
             Assert.Equal(imageBytes, await Read(zip, illustration.FullName));
+            var chapter = XDocument.Parse(System.Text.Encoding.UTF8.GetString(await Read(zip, "chapter-1.html")));
+            Assert.Equal("width:1em", (string)Assert.Single(chapter.Descendants(), node => node.Name.LocalName == "img").Attribute("style"));
             Assert.True(File.Exists(illustration.FilePath));
         }
         finally

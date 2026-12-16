@@ -501,7 +501,7 @@ public sealed class DiagnosticsRunner(
         Directory.CreateDirectory(work);
         try
         {
-            foreach (var check in await DiagnosticBookChecks.RunSelfTestAsync(work, ct)) Report(check);
+            foreach (var check in await DiagnosticBookChecks.RunSelfTestAsync(work, ct, settings.SimpleEpub)) Report(check);
             var path = Path.Combine(work, "probe.log");
             var log = new BoundedFileLog(path, 16000);
             log.Append("Проверка журнала: Кириллица 🐈");
@@ -908,6 +908,7 @@ public sealed class DiagnosticsRunner(
         => new()
         {
             Url = [item.BookUrl], Format = item.Images ? ["cbz"] : ["fb2", "epub"],
+            SimpleEpub = !item.Images && current.SimpleEpub,
             Start = item.StartChapter, End = item.StartChapter, NoImage = !item.Images, Additional = false, Cover = false,
             Login = null, Password = null, AuthCachePath = "", ChapterCachePath = "", AllowAudioDownload = false,
             Timeout = Math.Clamp(current.Timeout, 1, 60), Delay = current.Delay, DelayMode = current.DelayMode,
@@ -1056,12 +1057,14 @@ public sealed class DiagnosticsRunner(
             return;
         }
         var work = Path.Combine(TemporaryWorkspace.DiagnosticsDirectory, "download-" + Guid.NewGuid().ToString("N"));
-        var comic = FormatSupport.IsComic(text);
+        var formats = FormatSupport.ForDownload(text, ["fb2", "epub"]);
+        var comic = formats.Contains("cbz");
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromMinutes(3));
         var options = new Options
         {
-            Url = [url.ToString()], Format = FormatSupport.ForDownload(text, ["fb2", "epub"]),
+            Url = [url.ToString()], Format = formats,
+            SimpleEpub = formats.Contains("epub") && settings.SimpleEpub,
             Timeout = settings.Timeout, Delay = settings.Delay, DelayMode = settings.DelayMode,
             HeadersTimeoutSeconds = settings.HeadersTimeoutSeconds, ReadIdleTimeoutSeconds = settings.ReadIdleTimeoutSeconds,
             CustomDelaySeconds = settings.CustomDelaySeconds,
@@ -1242,7 +1245,7 @@ public sealed class DiagnosticsRunner(
     /// <summary>Настройки одной-двумя строками — без паролей и адреса прокси с логином.</summary>
     public static IEnumerable<string> DescribeSettings(AppSettings s, IBookStorage storage, ILogStorage logs = null)
     {
-        yield return $"Настройки: текстовый формат по умолчанию {s.TextFormat}, манга и комиксы — CBZ, картинки {YesNo(s.Images)}, " +
+        yield return $"Настройки: текстовый формат по умолчанию {s.TextFormat}, упрощённый EPUB {YesNo(s.SimpleEpub)}, манга и комиксы — CBZ, картинки {YesNo(s.Images)}, " +
                      $"обложка файлом {YesNo(s.Cover)}, доп. файлы {YesNo(s.Additional)} [{string.Join(",", s.AdditionalTypes)}], " +
                      $"шаблон имени «{s.BookNamePattern}»";
         yield return $"Настройки: соединение/заголовки {s.HeadersTimeoutSeconds} с, простой чтения {s.ReadIdleTimeoutSeconds} с, режим задержки {s.DelayMode}, своя задержка {s.CustomDelaySeconds} с, прокси {MaskProxy(s.Proxy)}, " +
