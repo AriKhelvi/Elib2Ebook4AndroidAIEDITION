@@ -505,6 +505,8 @@ public abstract partial class LitnetGetterBase(BookGetterConfig config) : Getter
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             var doc = stream.AsHtmlDoc();
             _cachedGenres = ReadGenres(doc, url);
+            if (!IsLitnet && ReadBooknetSeries(doc, url, book.CyclePriority) is { } series)
+                return series;
             var a = doc.QuerySelector("div.book-view-info-coll a[href*='sort=cycles']")
                 // В новой карточке подпись «Цикл» осталась, но старой обёртки больше нет.
                 ?? doc.QuerySelectorAll("span.meta-name")

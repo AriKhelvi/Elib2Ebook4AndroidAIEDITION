@@ -39,7 +39,7 @@ public sealed class DiagnosticsRunner(
 {
     /// <summary>Открытый пример для пробного скачивания; доступность сайта проверяется при каждом запуске.</summary>
     public const string DefaultTestUrl = "https://tl.rulate.ru/book/273770";
-    public const string ScenarioVersion = "2026-12-05.1";
+    public const string ScenarioVersion = "2026-12-16.1";
 
     private const int TestChapters = 2;
     private const int MaxLines = 6000;
@@ -870,9 +870,11 @@ public sealed class DiagnosticsRunner(
     {
         Info($"Каталог {SiteDiagnosticCatalog.Version}: примеров {_allSiteCases.Count}; анонимно, последовательно, запрашивается одна глава каждого примера.");
         Info("Сохранённые логины, пароли и кэши сеансов/глав не используются. Файлы временные. Для комиксов проверяется CBZ с изображениями, для текста — FB2 и EPUB.");
-        Info("Лимит одного примера — 90 секунд, затем запрашивается отмена. Отмена кооперативная: завершение обработки может занять дополнительное время. Некоторые сайты возвращают всю книгу одним ответом.");
+        Info($"На текстовый пример отводится {SiteDiagnosticBatch.SiteTimeout.TotalSeconds:0} с. Для CBZ добавляется время на страницы и паузы, до {SiteDiagnosticBatch.MaxComicTimeout.TotalMinutes:0} минут в сумме. Завершение отмены может занять время. Некоторые сайты возвращают всю книгу одним ответом.");
         Info("Успех означает проверенный файл текущего примера; HTTP 200 сам по себе успехом не считается. Пропуски и ограничения доступа не доказывают ошибку загрузчика.");
-        await SiteDiagnosticBatch.RunAsync(_allSiteCases, RunSiteProbeAsync, RecordSiteResult, ct);
+        // Считываем задержку перед каждой пробой. Предыдущая книга могла загружаться несколько минут.
+        var probes = _allSiteCases.Select(item => WithProbeTimeout(item, settings));
+        await SiteDiagnosticBatch.RunAsync(probes, RunSiteProbeAsync, RecordSiteResult, ct);
     }
 
     private void RecordSiteResult(SiteDiagnosticResult result)
@@ -891,16 +893,33 @@ public sealed class DiagnosticsRunner(
         Changed?.Invoke();
     }
 
-    private static string GetAllSitesSettingsProblem(AppSettings current)
-    {
-        var interval = RequestPacer.GetInterval(new Options
+    private static TimeSpan MaximumDelay(AppSettings current)
+        => RequestPacer.GetInterval(new Options
         {
             Delay = current.Delay, DelayMode = current.DelayMode, CustomDelaySeconds = current.CustomDelaySeconds
         }, 1);
+
+    internal static SiteDiagnosticCase WithProbeTimeout(SiteDiagnosticCase item, AppSettings current)
+    {
+        if (!item.Images || !item.CanRun) return item;
+
+        // Базовое время остаётся на карточку, обложку, оглавление, сборку и проверку. На каждую страницу
+        // добавляем до 2 с передачи и максимальную паузу перед запросом. Если размер выпуска
+        // заранее неизвестен, берём 40 страниц с небольшим запасом к проверенным 37 у InkStory.
+        var minimum = SiteRequestPolicy.Shared.GetMinimumInterval(new Uri(item.BookUrl));
+        var interval = Math.Max(minimum.TotalSeconds, MaximumDelay(current).TotalSeconds);
+        var seconds = SiteDiagnosticBatch.SiteTimeout.TotalSeconds + (item.EstimatedPages ?? 40) * (2 + interval);
+        var timeout = TimeSpan.FromSeconds(Math.Min(Math.Ceiling(seconds), SiteDiagnosticBatch.MaxComicTimeout.TotalSeconds));
+        return item with { Timeout = timeout };
+    }
+
+    private static string GetAllSitesSettingsProblem(AppSettings current)
+    {
+        var interval = MaximumDelay(current);
         var budget = SiteDiagnosticBatch.SiteTimeout.TotalSeconds;
         if (interval.TotalSeconds < budget) return null;
 
-        return $"Задержка между запросами до {interval.TotalSeconds:0.##} с не меньше общего лимита примера ({budget:0.##} с). " +
+        return $"Задержка между запросами до {interval.TotalSeconds:0.##} с не меньше общего лимита текстового примера ({budget:0.##} с). " +
             "В «Настройки → Сеть → Задержка» поставьте ползунок в положение 2 (стандартная) или выберите меньшую задержку для короткой диагностики.";
     }
 
@@ -935,7 +954,7 @@ public sealed class DiagnosticsRunner(
             return new(SiteDiagnosticStatus.Skipped, "Не проверено из-за настроек приложения. " + settingsProblem);
         if (!Uri.TryCreate(item.BookUrl, UriKind.Absolute, out var url) || url.Scheme is not ("https" or "http") || url.UserInfo.Length > 0)
             return new(SiteDiagnosticStatus.Error, "Некорректный адрес примера в каталоге");
-        if (GetSiteMinimumDelayProblem(url, Math.Clamp(settings.Timeout, 1, 60), SiteDiagnosticBatch.SiteTimeout.TotalSeconds) is { } minimumProblem)
+        if (GetSiteMinimumDelayProblem(url, Math.Clamp(settings.Timeout, 1, 60), item.Timeout.TotalSeconds) is { } minimumProblem)
             return new(SiteDiagnosticStatus.Skipped, minimumProblem);
         if (!GetterResolver.IsSupported(url))
             return new(SiteDiagnosticStatus.Skipped, "Для адреса примера нет включённого загрузчика в этой сборке");
@@ -950,7 +969,7 @@ public sealed class DiagnosticsRunner(
         var minimumInterval = Math.Max(siteMinimum, RequestPacer.GetInterval(options, 0).TotalSeconds);
         var maximumInterval = Math.Max(siteMinimum, RequestPacer.GetInterval(options, 1).TotalSeconds);
         var interval = minimumInterval == maximumInterval ? $"{minimumInterval:0.##}" : $"{minimumInterval:0.##}–{maximumInterval:0.##}";
-        Info($"{item.Id}: соединение и заголовки {options.HeadersTimeoutSeconds} с, простой чтения {options.ReadIdleTimeoutSeconds} с, общий лимит примера {SiteDiagnosticBatch.SiteTimeout.TotalSeconds:0} с; интервал {interval} с (режим {options.DelayMode}). Пауза расходует только общий лимит примера.");
+        Info($"{item.Id}: соединение и заголовки {options.HeadersTimeoutSeconds} с, простой чтения {options.ReadIdleTimeoutSeconds} с, общий лимит примера {item.Timeout.TotalSeconds:0} с; интервал {interval} с (режим {options.DelayMode}). Пауза расходует только общий лимит примера.");
         var hadWarnings = false;
         var cleanupFailed = false;
         SiteProbeOutcome outcome;

@@ -51,11 +51,13 @@ public class SiteDiagnosticCatalogTests
             "https://bllate.org/book/17227",
             "https://tl.rulate.ru/book/129557",
             "https://tl.rulate.ru/book/209502",
-            "https://litnet.com/ru/book/v-obyatiyah-krasnoi-planety-b640815",
             // Пример сносок из экспорта жалоб 03.12; публичный HTML проверен 05.12.2026.
             "https://fanfics.me/fic241539",
             // 16.12.2026 — открытая книга из блока обновлений на главной MyNovels.
-            "https://mynovels.me/book/9"
+            "https://mynovels.me/book/9",
+            // 16.12.2026 — первая доступная глава из ленты SlashLib и из топа ReNovels.
+            "https://v2.slashlib.me/ru/manga/11226--zomcom",
+            "https://renovels.org/novel/rnsnejnyi-shar-novyi-mir/main"
         ];
 
         foreach (var example in SiteDiagnosticCatalog.Samples.Where(test => test.BookUrl != null))

@@ -17,7 +17,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.LibSocial.Getters;
 
-public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBase(config)
+public abstract class NewLibSocialGetterBase(BookGetterConfig config) : SinglePassGetterBase(config)
 {
     private Uri AuthHost => LibSocialOAuth.AuthOrigin(SystemUrl.IdnHost);
 
@@ -313,15 +313,14 @@ public abstract class NewLibSocialGetterBase(BookGetterConfig config) : GetterBa
 
         var book = new Book(url)
         {
-            Cover = await GetCover(details),
-            Chapters = await FillChapters(details, bid),
             Title = string.IsNullOrWhiteSpace(details.Data.RusName) ? details.Data.Name : details.Data.RusName,
             Author = GetAuthor(details),
             CoAuthors = GetCoAuthors(details),
             Annotation = GetDescription(details).DocumentNode.InnerHtml,
+            Cover = await GetCover(details)
         };
 
-        return book;
+        return await CompleteBookAsync(book, () => FillChapters(details, bid));
     }
 
     private async Task<RanobeLibBookDetails> GetBookDetails(Uri url)

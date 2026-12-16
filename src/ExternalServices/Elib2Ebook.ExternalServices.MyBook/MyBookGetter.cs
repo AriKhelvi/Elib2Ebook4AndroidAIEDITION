@@ -16,7 +16,7 @@ using OAuth;
 
 namespace Elib2Ebook.ExternalServices.MyBook;
 
-public class MyBookGetter(BookGetterConfig config) : GetterBase(config)
+public class MyBookGetter(BookGetterConfig config) : ImportedBookGetterBase(config)
 {
     protected override Uri SystemUrl => new("https://mybook.ru/");
 
@@ -185,6 +185,8 @@ public class MyBookGetter(BookGetterConfig config) : GetterBase(config)
 
             book.Chapters = await FillChaptersFromEpub(origBook, splitNumberedHeadings: true);
         }
+
+        if (details.Type != "audio") ApplyImportedRange(book);
 
         if (Config.Options.HasAdditionalType(AdditionalTypeEnum.Audio))
         {

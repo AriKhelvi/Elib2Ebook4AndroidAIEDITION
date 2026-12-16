@@ -41,21 +41,23 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         return message;
     }
 
-    /// <summary>
-    /// Получение изображения
-    /// </summary>
-    /// <param name="uri"></param>
-    /// <returns></returns>
-    protected Task<TempFile> SaveImage(Uri uri) => SaveImageCore(uri, required: false);
+    private enum ImageKind { Cover, Illustration, RequiredPage }
+
+    /// <summary>Обложка книги. Для изображений в главах и вложениях используется SaveIllustration.</summary>
+    protected Task<TempFile> SaveImage(Uri uri) => SaveImageCore(uri, ImageKind.Cover);
+
+    /// <summary>Необязательная иллюстрация или вложение. В книге их может быть много.</summary>
+    protected Task<TempFile> SaveIllustration(Uri uri) => SaveImageCore(uri, ImageKind.Illustration);
 
     /// <summary>Обязательная страница комикса: ошибка не должна превращаться в пропуск изображения.</summary>
-    protected Task<TempFile> SaveRequiredImage(Uri uri) => SaveImageCore(uri, required: true);
+    protected Task<TempFile> SaveRequiredImage(Uri uri) => SaveImageCore(uri, ImageKind.RequiredPage);
 
     /// <summary>Предел сетевого ожидания необязательной картинки, без паузы очереди.</summary>
-    protected virtual TimeSpan OptionalImageTimeout => TimeSpan.FromSeconds(30);
+    protected virtual TimeSpan OptionalImageTimeout => TimeSpan.FromSeconds(60);
 
-    private async Task<TempFile> SaveImageCore(Uri uri, bool required)
+    private async Task<TempFile> SaveImageCore(Uri uri, ImageKind kind)
     {
+        var required = kind == ImageKind.RequiredPage;
         var label = uri.Scheme == "data" ? "встроенное изображение" : LogText.Clean(uri.ToString());
         try
         {
@@ -85,7 +87,11 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
                 return embedded;
             }
             if (uri.Scheme is not ("http" or "https")) throw new FormatException("Неподдерживаемая схема адреса изображения");
+            // Обложка одна на книгу. Для остальных картинок сохраняем прежний предел.
+            // Более короткие таймауты заголовков и простоя применяет RequestPolicyHandler.
             var imageTimeout = OptionalImageTimeout;
+            if (kind == ImageKind.Illustration && imageTimeout > TimeSpan.FromSeconds(30))
+                imageTimeout = TimeSpan.FromSeconds(30);
             if (Config.Client.Timeout != Timeout.InfiniteTimeSpan && Config.Client.Timeout < imageTimeout)
                 imageTimeout = Config.Client.Timeout;
             var imageBudget = required ? null : new RequestPolicyHandler.ImageRequestBudget(imageTimeout);
@@ -126,7 +132,10 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
         }
         catch (OperationCanceledException ex) when (!required && !Config.CancellationToken.IsCancellationRequested && ex.InnerException is TimeoutException)
         {
-            Config.Logger.LogWarning("Не удалось загрузить изображение {Image}: истекло время ожидания. Книга будет сохранена без этой картинки.", label);
+            if (kind == ImageKind.Cover)
+                Config.Logger.LogWarning("Не удалось загрузить обложку {Image}: истекло время ожидания. Книга будет сохранена без обложки.", label);
+            else
+                Config.Logger.LogWarning("Не удалось загрузить изображение {Image}: истекло время ожидания. Книга будет сохранена без этой картинки.", label);
             return null;
         }
         catch (OperationCanceledException) { throw; }
@@ -186,7 +195,7 @@ public abstract class GetterBase(BookGetterConfig config) : IDisposable
                     return;
                 }
 
-                var image = required ? await SaveRequiredImage(uri) : await SaveImage(uri);
+                var image = required ? await SaveRequiredImage(uri) : await SaveIllustration(uri);
                 if (image == null)
                 {
                     toRemove.Add(img);

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Elib2Ebook.Domain.Book;
 using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
@@ -104,10 +105,33 @@ public class JaomixGetter(BookGetterConfig config) : GetterBase(config)
         var content = doc.QuerySelector("div.themeform") ?? doc.QuerySelector("div.entry-content")
             ?? throw new InvalidOperationException($"Jaomix не вернул текст главы ({url}); возможно ограничение доступа или изменение разметки.");
         content.RemoveNodes("script, .adblock-service, .lazyblock");
-        ChapterContentCleaner.RemoveLeadingTitle(content, chapter.Title);
+        RemoveRepeatedTitle(doc, content, chapter.Title);
         if (string.IsNullOrWhiteSpace(content.GetText()) && content.QuerySelector("img") == null)
             throw new InvalidOperationException($"Jaomix вернул пустую главу ({url}).");
         return content.InnerHtml.AsHtmlDoc();
+    }
+
+    private static void RemoveRepeatedTitle(HtmlDocument doc, HtmlNode content, string title)
+    {
+        // В entry-content Jaomix иногда повторяет название из оглавления и h1.entry-title
+        // обычным абзацем. Произвольную первую фразу и абзацы с разметкой оставляем.
+        static string Normalize(string value) => Regex.Replace(value ?? "", @"\s+", " ").Trim();
+        var expected = Normalize(title);
+        if (content.HasClass("entry-content") &&
+            Regex.IsMatch(expected, @"^(?:пролог|эпилог|(?:глава|часть|том) \d+(?:[.,]\d+)?)(?: *[:.—-].*)?$", RegexOptions.IgnoreCase) &&
+            Normalize(doc.GetTextBySelector("h1.entry-title")) == expected)
+        {
+            var first = content.ChildNodes.FirstOrDefault(n => n.NodeType == HtmlNodeType.Element ||
+                n.NodeType == HtmlNodeType.Text && !string.IsNullOrWhiteSpace(n.GetText()));
+            if (first?.Name == "p" && first.ChildNodes.All(n => n.NodeType == HtmlNodeType.Text) &&
+                Normalize(first.GetText()) == expected &&
+                content.ChildNodes.Any(n => n != first && n.NodeType != HtmlNodeType.Comment && !string.IsNullOrWhiteSpace(n.GetText())))
+            {
+                ChapterContentCleaner.RemoveNodePreservingAnchors(first);
+                return;
+            }
+        }
+        ChapterContentCleaner.RemoveLeadingTitle(content, title);
     }
 
     private async Task<IEnumerable<UrlChapter>> GetToc(HtmlDocument doc, Uri url)

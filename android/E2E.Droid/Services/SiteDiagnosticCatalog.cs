@@ -6,6 +6,10 @@ public sealed record SiteDiagnosticCase(
 {
     public bool CanRun => string.IsNullOrWhiteSpace(SkipReason)
         && Uri.TryCreate(BookUrl, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http";
+
+    // Оценка по публичному выпуску нужна только для таймера. Загрузчик всегда запрашивает главу целиком.
+    public int? EstimatedPages { get; init; }
+    internal TimeSpan Timeout { get; init; } = SiteDiagnosticBatch.SiteTimeout;
 }
 
 /// <summary>
@@ -16,7 +20,7 @@ public sealed record SiteDiagnosticCase(
 /// </summary>
 public static class SiteDiagnosticCatalog
 {
-    public const string Version = "2026-12-16.1";
+    public const string Version = "2026-12-16.2";
     private const string NoExample = "Подтверждённый адрес отдельной книги пока не найден; проверка скачивания пропущена.";
     private const string WholeBook = "Загрузчик может получить файл или текст всей книги до выделения первой главы; действует общий таймаут случая.";
     private const string TokenRequired = "Загрузчик требует личный token ещё до получения книги; этот сценарий запускается без входа.";
@@ -41,7 +45,7 @@ public static class SiteDiagnosticCatalog
         Sample("desu.me", "https://desu.uno/manga/one-piece.12/", ImagesOnly, "Найденный пример находится на другом домене desu.uno; текущий загрузчик его не распознаёт.", images: true),
         Sample("dreame.com", "https://www.dreame.com/story/2647351552-the-mc-president-s-forsaken-wife"),
         Sample("fanficus.com", "https://fanficus.com/post/6772443a9fb7520015fc4c18"),
-        Sample("topotoon.ru", "https://www.topotoon.ru/comics/volk-alberto-besplatnye-komiksy-142533/", ImagesOnly + " Бесплатные выпуски веб-версии; подписные защищённые комиксы не поддерживаются.", images: true),
+        Sample("topotoon.ru", "https://www.topotoon.ru/comics/volk-alberto-besplatnye-komiksy-142533/", ImagesOnly + " Бесплатные выпуски веб-версии; подписные защищённые комиксы не поддерживаются.", images: true) with { EstimatedPages = 9 },
         Sample("fanfics.me", "https://fanfics.me/fic241539", "Публичные главы HTML-ридера; сноски и иллюстрации дополнительно проверяются локальными регрессиями."),
         Missing("fb2.top", "При поиске 12 ноября каталог не ответил; адреса из синтетических тестов не используются."),
         Sample("ladylib.top", "https://ladylib.top/ty-ne-skazala-o-syne-877318"),
@@ -59,10 +63,10 @@ public static class SiteDiagnosticCatalog
         Missing("i-gram.ru"),
         Sample("jaomix.ru", "https://jaomix.ru/ya-popal-v-neizvestnuyu-mne-mangu/"),
         Sample("hentailib.me", "https://hentailib.me/ru/33052--adabana", ImagesOnly + " Возможны ограничения доступа или возраста.", images: true),
-        Sample("mangalib.me", "https://mangalib.me/ru/18406--nan-hao-shang-feng", ImagesOnly, images: true),
-        Sample("mangalib.org", "https://mangalib.org/ru/18406--nan-hao-shang-feng", ImagesOnly, images: true),
+        Sample("mangalib.me", "https://mangalib.me/ru/18406--nan-hao-shang-feng", ImagesOnly, images: true) with { EstimatedPages = 1 },
+        Sample("mangalib.org", "https://mangalib.org/ru/18406--nan-hao-shang-feng", ImagesOnly, images: true) with { EstimatedPages = 1 },
         Sample("ranobelib.me", "https://ranobelib.me/ru/29609--mikkakan-no-koufuku"),
-        Sample("v2.slashlib.me", "https://v2.slashlib.me/ru/23435--secret-alliance", ImagesOnly + " Возможны ограничения доступа или возраста.", images: true),
+        Sample("v2.slashlib.me", "https://v2.slashlib.me/ru/manga/11226--zomcom", ImagesOnly + " Первая открытая глава ZOMCOM. Доступ к другим книгам зависит от аккаунта и ограничений сайта.", images: true) with { EstimatedPages = 1 },
         Sample("libbox.ru", "https://libbox.ru/book/starik-i-more", WholeBook),
         Sample("libking.ru", "https://libking.ru/books/prose-/prose-rus-classic/10564-anton-chehov-hameleon.html", WholeBook),
         Sample("librebook.me", "https://1.librebook.me/the_metamorphosis", "Исторический пример на поддерживаемом загрузчиком поддомене."),
@@ -73,13 +77,12 @@ public static class SiteDiagnosticCatalog
         Missing("litmir.me"),
         Sample("booknet.com", "https://booknet.com/es/book/intercambio-de-corazones-b459792"),
         Sample("booknet.ua", "https://booknet.ua/book/pokinuta-druzhina-b453844"),
-        // Свежие примеры из жалоб: оглавление Bllate 100 + 65, цикл на карточке Litnet.
-        Sample("litnet.com", "https://litnet.com/ru/book/v-obyatiyah-krasnoi-planety-b640815", "Пример из жалобы на зависание; сайт может ограничить гостевой доступ."),
-        Sample("litres.ru", "https://www.litres.ru/book/aleksandr-pushkin/kapitanskaya-dochka-72130255/", WholeBook + " Без входа возможен только отрывок."),
+        Sample("litnet.com", "https://litnet.com/ru/book/boss-ne-verit-v-lyubov-b622002", "Проверяется первая открытая глава книги из цикла. Для прежнего примера 640815 требуется вход (18+)."),
+        Sample("litres.ru", "https://www.litres.ru/book/aleksandr-pushkin/kapitanskaya-dochka-72130255/", WholeBook + " Без входа возможен только ознакомительный фрагмент."),
         Sample("litsovet.ru", "https://litsovet.ru/books/1002083-vsyakoe-sluchaetsya", "Карточка и текст первой главы проверены 14 ноября; прежний пример вернул HTTP 404."),
         Missing("mangamammy.ru", "При поиске 12 ноября главная возвращала Redirecting без книжных ссылок.", images: true),
         Missing("mir-knig.com"),
-        Sample("mybook.ru", "https://mybook.ru/author/aleksandr-sergeevich-pushkin/kapitanskaya-dochka/", WholeBook + " Возможен отрывок или требование входа."),
+        Sample("mybook.ru", "https://mybook.ru/author/aleksandr-sergeevich-pushkin/kapitanskaya-dochka/", WholeBook + " Возможен ознакомительный фрагмент или требование входа."),
         Sample("neobook.org", "https://neobook.org/book/tSkACu7ymyK1azYk/", "Реальный пример из аудита; нынешняя доступность не подтверждена. Закрытые главы требуют входа."),
         Missing("noveltranslate.com", "При поиске 12 ноября главная не содержала ссылок на книги."),
         Missing("novelhall.com"),
@@ -89,13 +92,13 @@ public static class SiteDiagnosticCatalog
         Sample("prodaman.ru", "https://prodaman.ru/Anastasia-Klimova/books/Vsego-lish-18", WholeBook),
         Missing("ранобэ.рф"),
         Sample("ranobehub.org", "https://ranobehub.org/ranobe/947-alya-san-who-sits-besides-me-and-sometimes-murmurs-aff", "Первая часть состоит из иллюстраций; проверяется следующая текстовая глава через публичный читательский API.", startChapter: 2),
-        Sample("inkstory.net", "https://inkstory.net/content/sousou-no-frieren", ImagesOnly + " Проверяется первая доступная глава нового сайта InkStory; доступ к закрытым главам не подтверждается.", images: true),
+        Sample("inkstory.net", "https://inkstory.net/content/sousou-no-frieren", ImagesOnly + " Проверяется первая доступная глава нового сайта InkStory; доступ к закрытым главам не подтверждается.", images: true) with { EstimatedPages = 37 },
         Missing("novel.ovh"),
         Sample("ranobes.com", "https://ranobes.com/ranobe/177387-mother-of-learning.html"),
         Missing("readmanga.live", images: true),
         Sample("readli.net", "https://readli.net/svyazannyie-nepriyatnosti-2/", WholeBook),
-        Sample("remanga.org", "https://remanga.org/manga/rma-new-student-at-the-academy-is-a-hidden-disciple-of-the-legendary-school/main", ImagesOnly, images: true),
-        Sample("renovels.org", "https://renovels.org/novel/novel-fffclass-trashero/main"),
+        Sample("remanga.org", "https://remanga.org/manga/rma-new-student-at-the-academy-is-a-hidden-disciple-of-the-legendary-school/main", ImagesOnly, images: true) with { EstimatedPages = 38 },
+        Sample("renovels.org", "https://renovels.org/novel/rnsnejnyi-shar-novyi-mir/main"),
         Missing("romfant.ru"),
         Sample("royalroad.com", "https://www.royalroad.com/fiction/190085/save-the-heroine"),
         Sample("bllate.org", "https://bllate.org/book/17227", "Проверяется 101-я позиция оглавления: первая страница из 100 глав не должна считаться всей книгой. Пример предоставлен пользователем 15 ноября; доступ к другим книгам и платным главам этим не проверяется.", startChapter: 101),

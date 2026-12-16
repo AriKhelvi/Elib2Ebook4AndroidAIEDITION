@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Net;
 using E2E.Droid.Services;
+using Elib2Ebook.DomainServices.Extensions;
 using Elib2Ebook.DomainServices.Getters;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Misc;
@@ -28,6 +29,25 @@ public sealed class SiteDiagnosticBatchTests : IDisposable
         Assert.Equal(new[] { SiteDiagnosticStatus.AccessRestricted, SiteDiagnosticStatus.Skipped, SiteDiagnosticStatus.Ok }, results.Select(result => result.Status));
         Assert.Equal(cases.Select(item => item.Id), published.Select(result => result.Case.Id));
         Assert.DoesNotContain(results, result => result.Detail.Contains("private-value"));
+    }
+
+    [Theory]
+    [InlineData("DDoS-Guard", "text/html", true)]
+    [InlineData("ddos-guard", "application/json", false)]
+    [InlineData("other", "text/html", false)]
+    public void HtmlDenialIsRecognizedWithoutExposingResponseData(string server, string contentType, bool guard)
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.Forbidden)
+        {
+            Content = new StringContent("private-value", System.Text.Encoding.UTF8, contentType)
+        };
+        response.Headers.Server.ParseAdd(server);
+        var failure = Assert.ThrowsAny<HttpRequestException>(() => response.EnsureDownloadSuccess());
+        Assert.Equal(HttpStatusCode.Forbidden, failure.StatusCode);
+        var outcome = SiteDiagnosticBatch.ClassifyFailure(failure);
+        Assert.Equal(SiteDiagnosticStatus.AccessRestricted, outcome.Status);
+        Assert.Equal(guard, outcome.Detail.Contains("DDoS-Guard"));
+        Assert.DoesNotContain("private-value", outcome.Detail);
     }
 
     [Fact]
@@ -95,6 +115,28 @@ public sealed class SiteDiagnosticBatchTests : IDisposable
 
         Assert.Equal(new[] { SiteDiagnosticStatus.Timeout, SiteDiagnosticStatus.Ok }, results.Select(result => result.Status));
         Assert.Contains("общий лимит примера", results[0].Detail);
+    }
+
+    [Fact]
+    public async Task PerCaseDeadlineAppliesToTheComicOnlyAndWaitsForCleanup()
+    {
+        var comic = Case("comic") with { Images = true, Timeout = TimeSpan.FromMilliseconds(20) };
+        var cleaned = false;
+
+        var results = await SiteDiagnosticBatch.RunAsync([comic, Case("next")], async (item, ct) =>
+        {
+            if (item.Images)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(2), ct); }
+                finally { cleaned = true; }
+            }
+            Assert.True(cleaned);
+            return new SiteProbeOutcome(SiteDiagnosticStatus.Ok, "Проверено");
+        }, null, CancellationToken.None);
+
+        Assert.Equal(SiteDiagnosticStatus.Timeout, results[0].Status);
+        Assert.Contains("общий лимит примера", results[0].Detail);
+        Assert.Equal(SiteDiagnosticStatus.Ok, results[1].Status);
     }
 
     [Fact]

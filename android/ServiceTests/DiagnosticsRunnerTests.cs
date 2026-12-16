@@ -383,6 +383,59 @@ public sealed class DiagnosticsRunnerTests : IDisposable
     }
 
     [Theory]
+    [InlineData("booknet.ua", 3, 1, 120)] // 74,5 с в dev.31, из них 30 с ожидания обложки. Теперь обложка может занять 60 с.
+    [InlineData("topotoon.ru", 3, 1, 228)]
+    [InlineData("inkstory.net", 3, 1, 564)]
+    [InlineData("inkstory.net", 2, 1, 250)]
+    [InlineData("inkstory.net", 1, 1, 194)]
+    [InlineData("inkstory.net", 4, 60, 600)]
+    [InlineData("mangalib.me", 3, 1, 132)]
+    [InlineData("remanga.org", 3, 1, 576)]
+    [InlineData("hentailib.me", 3, 1, 600)] // Количество страниц заранее неизвестно.
+    public void FullCheckAllowsForComicPagesAndPacingWithoutChangingRequestLimits(
+        string site, int delayMode, double customDelay, int seconds)
+    {
+        var settings = new AppSettings
+        {
+            Timeout = 7, ReadIdleTimeoutSeconds = 8,
+            DelayMode = delayMode, CustomDelaySeconds = customDelay
+        };
+        var item = SiteDiagnosticCatalog.Samples.Single(sample => sample.SiteHost == site);
+        var probe = DiagnosticsRunner.WithProbeTimeout(item, settings);
+
+        Assert.Equal(TimeSpan.FromSeconds(seconds), probe.Timeout);
+        Assert.Equal(1, probe.StartChapter);
+        Assert.Equal(TimeSpan.FromMinutes(2), item.Timeout);
+        var options = (Elib2Ebook.DomainServices.Configs.Options)typeof(DiagnosticsRunner)
+            .GetMethod("CreateSiteProbeOptions", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [probe, _root, settings])!;
+        Assert.Equal(7, options.HeadersTimeoutSeconds);
+        Assert.Equal(8, options.ReadIdleTimeoutSeconds);
+        Assert.Equal(delayMode, options.DelayMode);
+        Assert.Equal(customDelay, options.CustomDelaySeconds);
+    }
+
+    [Fact]
+    public async Task AllSitesLogsTheActualComicBudgetWithoutLimitingPageCount()
+    {
+        using var fixture = new DiagnosticComicResolverScope();
+        var settings = new AppSettings { DelayMode = 3 };
+        var downloads = new DownloadManager(settings, _storage, _platform, null, _toasts);
+        var runner = new DiagnosticsRunner(settings, _storage, _platform, downloads, _toasts, _storage);
+        var item = new SiteDiagnosticCase("comic", "mangalib.me", "https://mangalib.me/ru/manga/valid", null, null, Images: true)
+            { EstimatedPages = 9 };
+        typeof(DiagnosticsRunner).GetField("_allSiteCases", PrivateInstance)!.SetValue(runner, new[] { item });
+
+        await InvokeAsync(runner, "StepAllSitesAsync", CancellationToken.None);
+
+        var result = Assert.Single(runner.SiteResults);
+        Assert.Equal(SiteDiagnosticStatus.Ok, result.Status);
+        Assert.Equal(TimeSpan.FromSeconds(228), result.Case.Timeout);
+        Assert.Contains(runner.Log, line => line.Contains("общий лимит примера 228 с") && line.Contains("5–10 с"));
+        Assert.Contains(runner.Log, line => line.Contains("CBZ: изображений 1"));
+    }
+
+    [Theory]
     [InlineData(120, 4, 120, true)]
     [InlineData(120, 4, 60, false)]
     [InlineData(120, 4, 59.99, false)]

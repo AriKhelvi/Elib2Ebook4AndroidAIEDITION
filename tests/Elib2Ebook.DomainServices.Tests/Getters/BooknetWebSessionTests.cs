@@ -109,6 +109,38 @@ public class BooknetWebSessionTests
         Assert.Equal(1, calls);
     }
 
+    [Theory]
+    [InlineData("123", "/writer-u17/cycles?cycle_id=5", true)]
+    [InlineData("124", "/writer-u17/cycles?cycle_id=5", false)]
+    [InlineData("123", "https://foreign.example/writer-u17/cycles?cycle_id=5", false)]
+    [InlineData("123", "/writer-u17/cycles?cycle_id=invalid", false)]
+    public async Task ReadsSeriesOfCurrentBookOnlyFromExistingCard(string id, string link, bool hasSeries)
+    {
+        var calls = 0;
+        var card = Card() + $"""
+            <div class="bn_book__cycles">
+                <div class="bn_book__cycles-item current">
+                    <a class="bn_book__cycles-item-link" href="/book/book-b{id}"></a>
+                    <div class="bn_book__cycles-item-number">№ 2</div>
+                </div>
+                <div class="bn_book__cycles-more">
+                    <a href="{link}">Серія (3 книги)</a>
+                    <div class="bn_book__cycles-more-description">“Солнце &amp; Луна”</div>
+                </div>
+            </div>
+            """;
+        using var config = BrowserSessionAdapterTests.Create("booknet.ua", _ => { calls++; return Html(card); },
+            options: new Options { NoChapters = true });
+        using var getter = new BooknetUaGetter(config);
+        await getter.AuthorizeBrowserSession();
+        using var book = await getter.Get(new Uri("https://booknet.ua/book/book-b123"));
+        Assert.Equal(1, calls);
+        if (!hasSeries) { Assert.Null(book.Seria); return; }
+        Assert.Equal("Солнце & Луна", book.Seria.Name);
+        Assert.Equal("2", book.Seria.Number);
+        Assert.Equal("https://booknet.ua/writer-u17/cycles?cycle_id=5", book.Seria.Url.AbsoluteUri);
+    }
+
     [Fact]
     public async Task PreviewDoesNotFetchChapterOrLegacyApi()
     {

@@ -14,7 +14,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.Neobook;
 
-public class NeobookGetter(BookGetterConfig config) : GetterBase(config)
+public class NeobookGetter(BookGetterConfig config) : SinglePassGetterBase(config)
 {
     protected override Uri SystemUrl => new("https://neobook.org/");
 
@@ -112,14 +112,13 @@ public class NeobookGetter(BookGetterConfig config) : GetterBase(config)
 
         var book = new Book(url)
         {
-            Cover = await GetCover(data),
-            Chapters = await FillChapters(data, bookId),
             Title = data.Title,
             Author = GetAuthor(data),
-            Annotation = data.Text
+            Annotation = data.Text,
+            Cover = await GetCover(data)
         };
 
-        return book;
+        return await CompleteBookAsync(book, () => FillChapters(data, bookId));
     }
 
     private NeobookPostData GetPostData(HtmlDocument doc)

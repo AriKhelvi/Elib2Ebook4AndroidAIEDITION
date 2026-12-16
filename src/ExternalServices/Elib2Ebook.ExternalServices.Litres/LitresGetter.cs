@@ -20,7 +20,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.Litres;
 
-public partial class LitresGetter(BookGetterConfig config) : GetterBase(config), IBookEditionProvider, IBookSeriesProvider
+public partial class LitresGetter(BookGetterConfig config) : ImportedBookGetterBase(config), IBookEditionProvider, IBookSeriesProvider
 {
     private const string SECRET_KEY = "AsAAfdV000-1kksn6591x:[}A{}<><DO#Brn`BnB6E`^s\"ivP:RY'4|v\"h/r^]";
     private const string APP = "13";
@@ -378,6 +378,8 @@ public partial class LitresGetter(BookGetterConfig config) : GetterBase(config),
         }
 
         Config.CancellationToken.ThrowIfCancellationRequested();
+        // Ошибка выбора главы не должна попасть в обработчик ошибок разбора FB3.
+        ApplyImportedRange(book);
         return book;
     }
 
@@ -593,26 +595,31 @@ public partial class LitresGetter(BookGetterConfig config) : GetterBase(config),
         // Маркер возможен и в ответе маршрута полной книги: всегда предупреждаем о сокращении.
         if (book.Content.QuerySelector("clipped") != null)
             Config.Logger.LogWarning("ЛитРес: файл FB3 содержит отметки сокращения текста. Будет сохранён ознакомительный фрагмент; это не полная книга.");
+        var notes = new Fb3Notes(book.Content);
         var clippedPlaceholders = 0;
-        foreach (var section in book.Content.QuerySelectorAll("section"))
+        foreach (var section in book.Content.QuerySelectorAll("section").ToArray())
         {
             Config.CancellationToken.ThrowIfCancellationRequested();
-            if (section.QuerySelector("> section") != null)
+            if (section.QuerySelector("> section") != null || section.Ancestors("notes").Any())
             {
                 continue;
             }
 
+            // В названии главы хранится только текст. Ссылки из заголовка покажем перед первым абзацем.
+            var titleNotes = section.QuerySelector("title")?.Descendants("note").ToArray() ?? [];
+            foreach (var reference in titleNotes) reference.Remove();
             var chapter = new Chapter
             {
                 Title = (section.GetTextBySelector("title") ?? title).ReplaceNewLine()
             };
 
             var explicitlyClipped = section.QuerySelector("clipped") != null;
-            section.RemoveNodes("title, note, clipped");
+            section.RemoveNodes("title, clipped");
             chapter.Images = await GetImages(section, book);
-            var empty = !chapter.Images.Any() && string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(section.InnerText));
-            // Пустые <p/> и неразрывные пробелы не должны обходить проверку полноты.
-            chapter.Content = empty ? string.Empty : section.InnerHtml;
+            // Проверяем текст до добавления примечаний. Номер сноски сам по себе не заменяет главу.
+            var empty = !chapter.Images.Any() && !section.Descendants().Any(n =>
+                n.NodeType == HtmlNodeType.Text && !string.IsNullOrWhiteSpace(WebUtility.HtmlDecode(n.InnerText))
+                && !n.Ancestors("note").Any());
             if (explicitlyClipped && empty)
             {
                 clippedPlaceholders++;
@@ -620,9 +627,20 @@ public partial class LitresGetter(BookGetterConfig config) : GetterBase(config),
             }
             // Частично доступную главу сохраняем. Пустую главу без <clipped/> оставляем
             // общей проверке полноты, чтобы настоящий сбой по-прежнему останавливал загрузку.
+            if (!empty)
+            {
+                var images = chapter.Images.ToList();
+                foreach (var body in notes.Attach(section, titleNotes))
+                    if (body.Descendants("img").Any()) images.AddRange(await GetImages(body, book));
+                chapter.Images = images;
+            }
+            chapter.Content = empty ? string.Empty : section.InnerHtml;
             result.Add(chapter);
         }
 
+        if (notes.Missing > 0)
+            Config.Logger.LogWarning("ЛитРес: для некоторых ссылок ({Count}) не удалось определить текст сноски. В книге остались их обозначения.", notes.Missing);
+        Config.Logger.LogDebug("ЛитРес: перенесено сносок из FB3 — {Count}", notes.Attached);
         if (clippedPlaceholders > 0)
             Config.Logger.LogDebug("ЛитРес: исключено пустых глав с отметкой clipped={Clipped}; доступных глав={Available}",
                 clippedPlaceholders, result.Count);
@@ -713,12 +731,12 @@ public partial class LitresGetter(BookGetterConfig config) : GetterBase(config),
     private async Task<HttpResponseMessage> GetShortBook(LitresArt art)
     {
         var shortUri = GetShortUri(art);
-        Config.Logger.LogInformation(LogText.Clean($"Запрашиваю ознакомительный отрывок по ссылке {shortUri}"));
+        Config.Logger.LogInformation(LogText.Clean($"Запрашиваю ознакомительный фрагмент по ссылке {shortUri}"));
         var response = await Config.Client.GetAsync(shortUri, Config.CancellationToken);
         try
         {
             response.EnsureDownloadSuccess();
-            Config.Logger.LogWarning("Литрес: получен ознакомительный отрывок. Полнота книги не подтверждена.");
+            Config.Logger.LogWarning("ЛитРес: получен ознакомительный фрагмент. Полнота книги не подтверждена.");
             return response;
         }
         catch

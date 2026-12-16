@@ -7,6 +7,12 @@ using HtmlAgilityPack;
 
 namespace Elib2Ebook.DomainServices.Extensions;
 
+/// <summary>Заголовки указывают на HTML-ответ DDoS-Guard. Не делаем выводов о правах на книгу.</summary>
+public sealed class DdosGuardPageException() : HttpRequestException(Description, null, HttpStatusCode.Forbidden)
+{
+    public const string Description = "HTTP 403. Сервер DDoS-Guard вернул HTML-страницу отказа. Проверьте, открывается ли сайт в браузере в этой же сети.";
+}
+
 public static class HttpClientExtensions
 {
     private const int MAX_TRY_COUNT = 5;
@@ -263,6 +269,10 @@ public static class HttpClientExtensions
     /// <summary>Сохраняет HTTP-код в исключении и объясняет ошибку до попытки разобрать HTML или JSON.</summary>
     public static void EnsureDownloadSuccess(this HttpResponseMessage response)
     {
+        if (response.StatusCode == HttpStatusCode.Forbidden &&
+            string.Equals(response.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase) &&
+            response.Headers.Server.Any(server => string.Equals(server.Product?.Name, "ddos-guard", StringComparison.OrdinalIgnoreCase)))
+            throw new DdosGuardPageException();
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException(response.DownloadFailureMessage(), null, response.StatusCode);
     }

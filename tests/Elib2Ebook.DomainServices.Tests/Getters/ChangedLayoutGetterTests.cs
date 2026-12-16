@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using Elib2Ebook.DomainServices.Configs;
+using Elib2Ebook.DomainServices.Extensions;
 using Elib2Ebook.ExternalServices.Bookuruk;
 using Elib2Ebook.ExternalServices.FictionBook;
 using Elib2Ebook.ExternalServices.Freedom.Getters;
@@ -135,6 +136,44 @@ public class ChangedLayoutGetterTests
         Assert.Equal([100, 101], chapters);
         Assert.Equal(["Глава 100", "Глава 101"], book.Chapters.Select(c => c.Title));
         Assert.All(book.Chapters, c => { Assert.DoesNotContain("<h1>", c.Content); Assert.Contains("<p class='text'>Текст", c.Content); Assert.Contains("<h2>Подзаголовок</h2>", c.Content); });
+    }
+
+    [Theory]
+    [InlineData("Пролог", "Пролог")]
+    [InlineData("Глава 12: Начало", "Глава&nbsp;12: Начало")]
+    public async Task JaomixRemovesOnlyFirstPlainHeadingConfirmedByPageAndToc(string title, string paragraph)
+    {
+        var html = $"<h1 class='entry-title'>{title}</h1><div class='entry-content entry'>\n" +
+            $"<p id='top'>{paragraph}</p><p>Начало рассказа.</p><p>{title}</p></div>";
+        var content = (await JaomixContent(title, html)).AsHtmlDoc().DocumentNode;
+        Assert.Equal(["Начало рассказа.", title], content.Descendants("p").Select(p => p.InnerText));
+        Assert.Equal("top", Assert.Single(content.Descendants("a")).GetAttributeValue("id", ""));
+    }
+
+    [Theory]
+    [InlineData("Тишина", "Тишина", "<p>Тишина</p><p>Продолжение.</p>")]
+    [InlineData("Пролог", "Введение", "<p>Пролог</p><p>Продолжение.</p>")]
+    [InlineData("Пролог", "Пролог", "<p>Пролог</p>")]
+    [InlineData("Пролог", "Пролог", "<p>Пролог начинается.</p><p>Продолжение.</p>")]
+    [InlineData("Пролог", "Пролог", "<p>Эпиграф</p><p>Пролог</p><p>Продолжение.</p>")]
+    [InlineData("Пролог", "Пролог", "<p><a href='#note'>Пролог</a></p><p>Продолжение.</p>")]
+    public async Task JaomixKeepsProseUnconfirmedOrLinkedParagraphs(string title, string pageTitle, string body)
+    {
+        var html = $"<h1 class='entry-title'>{pageTitle}</h1><div class='entry-content entry'>{body}</div>";
+        Assert.Equal(body, (await JaomixContent(title, html)).Replace('"', '\''));
+    }
+
+    private static async Task<string> JaomixContent(string title, string html)
+    {
+        using var config = AfAuditSupport.Config(new AfAuditSupport.Handler(request => Html(
+            request.RequestUri.AbsolutePath == "/test/"
+                ? "<h1>Книга</h1>" + Toc([1]).Replace("Глава 1", title)
+                : html)), new Options { NoImage = true });
+        using var getter = new JaomixGetter(config);
+        using var book = await getter.Get(new Uri("https://jaomix.ru/test/"));
+        var chapter = Assert.Single(book.Chapters);
+        Assert.Equal(title, chapter.Title);
+        return chapter.Content;
     }
 
     [Fact]

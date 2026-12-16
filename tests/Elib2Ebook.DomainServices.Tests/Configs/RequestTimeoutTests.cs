@@ -1,8 +1,13 @@
 using System.Net;
+using Elib2Ebook.Domain.Book;
+using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Extensions;
+using Elib2Ebook.DomainServices.Getters;
 using Elib2Ebook.DomainServices.Http;
 using Elib2Ebook.DomainServices.Misc;
+using Elib2Ebook.DomainServices.Misc.TempFolder;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Elib2Ebook.DomainServices.Tests.Configs;
 
@@ -216,10 +221,59 @@ public class RequestTimeoutTests
         Assert.Equal(Timeout.InfiniteTimeSpan, config.CreateAdditionalClient().Timeout);
     }
 
+    [Theory]
+    [InlineData(true, 60, 60, 35, 2, true)]   // Обложка в диагностике загружается дольше 30 с.
+    [InlineData(false, 60, 60, 35, 2, false)] // Иллюстрации по-прежнему ограничены 30 с.
+    [InlineData(false, 60, 60, 25, 2, true)]
+    [InlineData(true, 240, 240, 45, 16, false)] // Общий предел обложки включает чтение тела.
+    [InlineData(true, 10, 240, 11, 1, false)]
+    [InlineData(true, 240, 10, 1, 11, false)]
+    public async Task CoverAndIllustrationRespectTotalAndPhaseLimitsWithoutRetries(
+        bool cover, int headersLimit, int idleLimit, int headersSeconds, int readSeconds, bool saved)
+    {
+        var options = new Options { HeadersTimeoutSeconds = headersLimit, ReadIdleTimeoutSeconds = idleLimit };
+        var clock = new Clock();
+        var calls = 0;
+        var sent = false;
+        using var body = new ControlledStream((buffer, ct) =>
+        {
+            if (sent) return ValueTask.FromResult(0);
+            clock.Advance(TimeSpan.FromSeconds(readSeconds));
+            ct.ThrowIfCancellationRequested();
+            buffer.Span[0] = 137;
+            sent = true;
+            return ValueTask.FromResult(1);
+        });
+        var client = Client(clock, (_, ct) =>
+        {
+            calls++;
+            clock.Advance(TimeSpan.FromSeconds(headersSeconds));
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult(Response(body));
+        }, timeouts: RequestTimeoutSettings.FromOptions(options));
+        using var getter = new ImageGetter(new BookGetterConfig(options, client, new CookieContainer(),
+            TempFolderFactory.Create(null), NullLogger.Instance));
+
+        using var result = await getter.Fetch(cover);
+
+        Assert.Equal(saved, result != null);
+        Assert.Equal(1, calls);
+        if (saved) Assert.Equal(new byte[] { 137 }, result.Content);
+    }
+
+    private sealed class ImageGetter(BookGetterConfig config) : GetterBase(config)
+    {
+        protected override Uri SystemUrl => new("https://phase.example/");
+        public Task<TempFile> Fetch(bool cover) => cover
+            ? SaveImage(new Uri(SystemUrl, "cover.png"))
+            : SaveIllustration(new Uri(SystemUrl, "illustration.png"));
+        public override Task<Book> Get(Uri url) => throw new NotSupportedException();
+    }
+
     private static HttpResponseMessage Response(Stream stream = null) => new(HttpStatusCode.OK)
         { Content = stream == null ? new StringContent("<p>Ответ</p>") : new StreamContent(stream) };
     private static HttpClient Client(Clock clock, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send,
-        TimeSpan delay = default, FullDiagnosticTrace trace = null)
+        TimeSpan delay = default, FullDiagnosticTrace trace = null, RequestTimeoutSettings timeouts = null)
     {
         Task Wait(TimeSpan wait, CancellationToken ct) { ct.ThrowIfCancellationRequested(); clock.Advance(wait); return Task.CompletedTask; }
         var policy = new SiteRequestPolicy(() => clock.Elapsed, Wait, clock.GetUtcNow);
@@ -227,7 +281,7 @@ public class RequestTimeoutTests
         HttpMessageHandler transport = new Handler(send);
         if (trace != null) transport = new FullDiagnosticHandler(trace) { InnerHandler = transport };
         return new(new RequestPolicyHandler(pacer, null, transport,
-            new(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)), clock)) { Timeout = Timeout.InfiniteTimeSpan };
+            timeouts ?? new(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)), clock)) { Timeout = Timeout.InfiniteTimeSpan };
     }
     private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {

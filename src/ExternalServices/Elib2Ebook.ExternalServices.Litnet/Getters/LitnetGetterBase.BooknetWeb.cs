@@ -42,6 +42,7 @@ public abstract partial class LitnetGetterBase
             Title = title,
             Author = authors.FirstOrDefault() ?? new Author("Booknet"),
             CoAuthors = authors.Skip(1).ToList(),
+            Seria = ReadBooknetSeries(doc, url),
             Annotation = WebUtilityText(doc.QuerySelector("meta[property='og:description']")?.GetAttributeValue("content", "")),
             Chapters = []
         };

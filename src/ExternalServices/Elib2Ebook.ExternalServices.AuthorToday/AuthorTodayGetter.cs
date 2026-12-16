@@ -174,7 +174,7 @@ public partial class AuthorTodayGetter(BookGetterConfig config) : GetterBase(con
         Config.Logger.LogInformation("Загружаю дополнительные иллюстрации");
         foreach (var image in details.GalleryImages)
         {
-            book.AdditionalFiles.Add(AdditionalTypeEnum.Images, await SaveImage(SystemUrl.MakeRelativeUri(image.Url)));
+            book.AdditionalFiles.Add(AdditionalTypeEnum.Images, await SaveIllustration(SystemUrl.MakeRelativeUri(image.Url)));
         }
 
         Config.Logger.LogInformation("Дополнительные иллюстрации загружены");

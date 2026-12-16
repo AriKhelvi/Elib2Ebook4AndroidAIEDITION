@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.WattpadRu;
 
-public class WattpadGetter(BookGetterConfig config) : GetterBase(config)
+public class WattpadGetter(BookGetterConfig config) : SinglePassGetterBase(config)
 {
     protected override Uri SystemUrl => new("https://watt-pad.ru/");
 
@@ -25,15 +25,14 @@ public class WattpadGetter(BookGetterConfig config) : GetterBase(config)
 
         var book = new Book(url)
         {
-            Cover = await GetCover(wattpadInfo),
-            Chapters = await FillChapters(wattpadInfo),
             Title = wattpadInfo.Story.Name,
             Author = GetAuthor(wattpadInfo),
             CoAuthors = GetCoAuthors(wattpadInfo),
-            Annotation = wattpadInfo.Story.Description
+            Annotation = wattpadInfo.Story.Description,
+            Cover = await GetCover(wattpadInfo)
         };
 
-        return book;
+        return await CompleteBookAsync(book, () => FillChapters(wattpadInfo));
     }
 
     private Author GetAuthor(WattpadInfo wattpadInfo)

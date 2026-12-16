@@ -1,5 +1,8 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text.Json;
+using System.Xml.Linq;
+using Elib2Ebook.DomainServices.Builders;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Misc;
 using Elib2Ebook.ExternalServices.MyBook;
@@ -175,6 +178,93 @@ public class MyBookBrowserSessionTests
         Assert.DoesNotContain("one.xhtml", safe);
     }
 
+    [Theory]
+    [InlineData(1, 1, null, 1)]
+    [InlineData(2, null, null, 2)]
+    [InlineData(null, null, "Глава 2", 2)]
+    public async Task ImportedEpubRespectsExplicitChapterRange(int? start, int? end, string name, int position)
+    {
+        var options = new Options { Start = start, End = end, StartName = name, EndName = name };
+        using var config = Create(request => Response(request, Reader(false), Manifest), options);
+        using var getter = new MyBookGetter(config);
+        await getter.Init();
+        await getter.AuthorizeBrowserSession();
+
+        using var book = await getter.Get(BookUrl);
+
+        var chapter = Assert.Single(book.Chapters);
+        Assert.Equal($"Глава {position}", chapter.Title);
+        Assert.Equal(position, options.SelectedChapterRange.First);
+        Assert.Equal(position, options.SelectedChapterRange.Last);
+        Assert.Equal(position == 1 ? 1 : 0, chapter.Images.Count());
+    }
+
+    [Theory]
+    [InlineData(3, null)]
+    [InlineData(2, 1)]
+    [InlineData(0, 1)]
+    public async Task MissingEpubRangeNeverReturnsTheWholeBook(int start, int? end)
+    {
+        using var config = Create(request => Response(request, Reader(false), Manifest), new Options { Start = start, End = end });
+        using var getter = new MyBookGetter(config);
+        await getter.Init();
+        await getter.AuthorizeBrowserSession();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(BookUrl));
+    }
+
+    [Fact]
+    public async Task SelectionRejectsAReferenceThatWouldLoseItsNote()
+    {
+        using var config = Create(request => request.RequestUri!.AbsolutePath switch
+        {
+            Prefix + "EPUB/one.xhtml" => Html("<html><body><p>Текст<a role='doc-noteref' href='two.xhtml#note'>[1]</a></p></body></html>"),
+            Prefix + "EPUB/two.xhtml" => Html("<html><body><p>Другая глава</p><span id='note'></span><p>Сноска без границ</p></body></html>"),
+            _ => Response(request, Reader(false), Manifest)
+        }, new Options { End = 1 });
+        using var getter = new MyBookGetter(config);
+        await getter.Init();
+        await getter.AuthorizeBrowserSession();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => getter.Get(BookUrl));
+        Assert.Contains("сноску", error.Message);
+    }
+
+    [Fact]
+    public async Task SelectionKeepsReferencedIllustratedNoteButNotOtherChapterOrItsReturnLink()
+    {
+        using var config = Create(request => request.RequestUri!.AbsolutePath switch
+        {
+            Prefix + "EPUB/one.xhtml" => Html("<html xmlns='http://www.w3.org/1999/xhtml'><body><h1>Глава 1</h1>" +
+                "<p>Текст <a class='footnote' href='two.xhtml#note'>[1]</a> и <a href='two.xhtml#other'>подпись</a></p></body></html>"),
+            Prefix + "EPUB/two.xhtml" => Html("<html xmlns='http://www.w3.org/1999/xhtml'><body><h1>Глава 2</h1>" +
+                "<p id='other'>Исключённая глава <a class='footnote' href='#note'>[1]</a></p>" +
+                "<div id='note' class='footnote-content'><p>Нужное примечание</p><img src='image.png'/></div>" +
+                "<div id='unused' class='footnote-content'><p>Постороннее примечание</p></div></body></html>"),
+            _ => Response(request, Reader(false), Manifest)
+        }, new Options { Start = 1, End = 1 });
+        using var getter = new MyBookGetter(config);
+        await getter.Init();
+        await getter.AuthorizeBrowserSession();
+        using var book = await getter.Get(BookUrl);
+
+        var chapter = Assert.Single(book.Chapters);
+        Assert.Single(chapter.Images);
+        Assert.Contains("подпись", chapter.Content);
+        Assert.DoesNotContain("Исключённая глава", chapter.Content);
+        Assert.DoesNotContain("Постороннее примечание", chapter.Content);
+        var output = new Options { SavePath = config.TempFolder.Path, BookNamePattern = "slice" };
+        await new EpubBuilder(output, config.Logger).Build(book);
+        using var zip = ZipFile.OpenRead(Path.Combine(output.SavePath, "slice.epub"));
+        var page = Assert.Single(zip.Entries, entry => entry.FullName.EndsWith("chapter-1.html"));
+        using var stream = page.Open();
+        var doc = XDocument.Load(stream);
+        Assert.Contains("Нужное примечание", doc.Root!.Value);
+        var links = doc.Descendants().Where(node => node.Name.LocalName == "a" && node.Attribute("href") != null).ToList();
+        Assert.Single(links, node => (string)node.Attribute("role") == "doc-noteref");
+        Assert.Single(links, node => (string)node.Attribute("role") == "doc-backlink");
+        foreach (var link in links)
+            Assert.Single(doc.Descendants(), node => (string)node.Attribute("id") == link.Attribute("href")!.Value.TrimStart('#'));
+    }
+
     private static BookGetterConfig Create(Func<HttpRequestMessage, HttpResponseMessage> responder, Options options = null)
     {
         options ??= new Options();
@@ -194,7 +284,7 @@ public class MyBookBrowserSessionTests
         {
             var json = JsonSerializer.Serialize(new { props = new { initialProps = new { pageProps = new { book = new {
                 id = 42, name = "Проверочная книга", type = "text", annotation = "Описание", bookfile = "/mobile-download/book.epub",
-                authors = new[] { new { name = "Автор", url = "/author/test/" } }, mapfiles = Array.Empty<object>(), bookfiles = Array.Empty<object>()
+                authors = new[] { new { cover_name = "Автор", absolute_url = "/author/test/" } }, mapfiles = Array.Empty<object>(), bookfiles = Array.Empty<object>()
             } } } } });
             return Html("<script id='__NEXT_DATA__'>" + json + "</script>");
         }

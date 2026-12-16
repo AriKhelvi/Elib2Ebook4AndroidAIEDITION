@@ -13,7 +13,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.Renovels.Getters;
 
-public abstract class RenovelsGetterBase(BookGetterConfig config) : GetterBase(config)
+public abstract class RenovelsGetterBase(BookGetterConfig config) : SinglePassGetterBase(config)
 {
     private Uri _apiUrl => new($"https://api.{SystemUrl.Host}/");
 
@@ -64,14 +64,13 @@ public abstract class RenovelsGetterBase(BookGetterConfig config) : GetterBase(c
 
         var book = new Book(SystemUrl.MakeRelativeUri($"/{Segment}/{bookId}"))
         {
-            Cover = await GetCover(content, url),
-            Chapters = await FillChapters(content, url),
             Title = content.MainName ?? content.SecondaryName ?? content.AnotherName,
             Author = GetAuthor(content),
-            Annotation = content.Description
+            Annotation = content.Description,
+            Cover = await GetCover(content, url)
         };
 
-        return book;
+        return await CompleteBookAsync(book, () => FillChapters(content, url));
     }
 
     private Author GetAuthor(RenovelsContent content)

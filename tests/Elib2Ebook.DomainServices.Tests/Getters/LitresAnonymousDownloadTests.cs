@@ -6,6 +6,7 @@ using Elib2Ebook.Domain.Book;
 using Elib2Ebook.DomainServices.Builders;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.ExternalServices.Litres;
+using HtmlAgilityPack;
 
 namespace Elib2Ebook.DomainServices.Tests.Getters;
 
@@ -47,7 +48,7 @@ public sealed class LitresAnonymousDownloadTests
         Assert.Equal("catalit.litres.ru", requests[1].Host);
         Assert.Empty(requests[1].Query);
         Assert.False(config.Client.DefaultRequestHeaders.Contains("Session-Id"));
-        Assert.Contains(logger.Warnings, warning => warning.Contains("ознакомительный отрывок") && warning.Contains("Полнота книги не подтверждена"));
+        Assert.Contains(logger.Warnings, warning => warning.Contains("ознакомительный фрагмент") && warning.Contains("Полнота книги не подтверждена"));
     }
 
     [Fact]
@@ -120,7 +121,7 @@ public sealed class LitresAnonymousDownloadTests
         Assert.Single(book.Chapters);
         Assert.Contains("/pages/download_book_j", paths);
         Assert.DoesNotContain(ExcerptPath, paths);
-        Assert.DoesNotContain(logger.Warnings, warning => warning.Contains("ознакомительный отрывок"));
+        Assert.DoesNotContain(logger.Warnings, warning => warning.Contains("ознакомительный фрагмент"));
     }
 
     [Fact]
@@ -183,7 +184,7 @@ public sealed class LitresAnonymousDownloadTests
         Assert.Equal((HttpStatusCode)status, error.StatusCode);
         Assert.Equal("/pages/download_book_j", Assert.Single(routes));
         Assert.True(rejected.Disposed);
-        Assert.DoesNotContain(logger.Warnings, warning => warning.Contains("ознакомительный отрывок"));
+        Assert.DoesNotContain(logger.Warnings, warning => warning.Contains("ознакомительный фрагмент"));
     }
 
     [Theory]
@@ -245,7 +246,7 @@ public sealed class LitresAnonymousDownloadTests
         Assert.Contains("Публичный отрывок", Assert.Single(book.Chapters).Content);
         Assert.Equal(6, rejected.Count);
         Assert.All(rejected, response => Assert.True(response.Disposed));
-        Assert.Contains(logger.Warnings, warning => warning.Contains("ознакомительный отрывок") && warning.Contains("Полнота книги не подтверждена"));
+        Assert.Contains(logger.Warnings, warning => warning.Contains("ознакомительный фрагмент") && warning.Contains("Полнота книги не подтверждена"));
         Assert.Single(logger.Warnings);
     }
 
@@ -441,7 +442,7 @@ public sealed class LitresAnonymousDownloadTests
         Assert.True(rejected.Disposed);
         Assert.DoesNotContain(paths, path => path.StartsWith("/pub/t/"));
         Assert.Contains(logger.Warnings, warning => warning.Contains("связанное дополнение 789") && warning.Contains("HTTP 403"));
-        Assert.DoesNotContain(logger.Warnings, warning => warning.Contains("ознакомительный отрывок"));
+        Assert.DoesNotContain(logger.Warnings, warning => warning.Contains("ознакомительный фрагмент"));
     }
 
     [Fact]
@@ -522,14 +523,154 @@ public sealed class LitresAnonymousDownloadTests
     private static object RelatedArt(long id, int artType) => new { id, title = "Связанное издание", art_type = artType };
     private static HttpResponseMessage Metadata(object[] linked = null) => AfAuditSupport.Json(new { payload = new { data = new { id = 123, title = "Тестовая книга", art_type = 0, linked_arts = linked } } });
 
+    [Theory]
+    [InlineData(null, null, null, 2)]
+    [InlineData(1, 1, null, 1)]
+    [InlineData(-1, null, null, 1)]
+    [InlineData(null, null, "Вторая", 1)]
+    public async Task RangeAppliesToAvailableFb3SectionsAndKeepsPreviewWarning(int? start, int? end, string fromName, int count)
+    {
+        var options = new Options { Start = start, End = end, StartName = fromName };
+        using var config = WithSections(options);
+        using var getter = new LitresGetter(config);
+
+        using var book = await getter.Get(BookUrl);
+
+        Assert.Equal(count, book.Chapters.Count());
+        Assert.DoesNotContain(book.Chapters, chapter => chapter.Title == "Недоступна");
+        Assert.Contains(((AfAuditSupport.AuditLogger)config.Logger).Warnings, warning => warning.Contains("отметки сокращения"));
+        if (count == 2)
+        {
+            Assert.Equal(new[] { "Первая", "Вторая" }, book.Chapters.Select(chapter => chapter.Title));
+            Assert.Null(options.SelectedChapterRange);
+        }
+        else
+        {
+            var expected = start == 1 ? "Первая" : "Вторая";
+            Assert.Equal(expected, Assert.Single(book.Chapters).Title);
+            Assert.Equal(expected, options.SelectedChapterRange.FirstTitle);
+            Assert.Equal(start == 1 ? 1 : 2, options.SelectedChapterRange.First);
+        }
+    }
+
+    [Theory]
+    [InlineData(3, 3, null)]
+    [InlineData(2, 1, null)]
+    [InlineData(-3, null, null)]
+    [InlineData(null, null, "Недоступна")]
+    public async Task MissingFb3RangeIsNotSwallowedByParser(int? start, int? end, string name)
+    {
+        using var config = WithSections(new Options { Start = start, End = end, StartName = name });
+        using var getter = new LitresGetter(config);
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => getter.Get(BookUrl));
+        Assert.Contains("глав", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private const string SectionsWithNotes = """
+        <section><title><p>Глава I<note href="n_1" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:role="footnote">1</note></p></title>
+          <p>Первый текст<note href="#n_2">2</note> и ещё раз<note href="n_2">2</note>.</p></section>
+        <section><title><p>Глава II</p></title><p>Второй текст<note href="#n_2">2</note>.</p></section>
+        <section><title><p>Глава III<note href="n_3">3</note></p></title><clipped/></section>
+        <notes show="0">
+          <notebody id="n_1"><title><p>1</p></title><p>О заголовке</p></notebody>
+          <notebody id="n_2"><title><p>2</p></title><p>Общее примечание</p><p>Продолжение примечания</p></notebody>
+          <notebody id="n_3"><title><p>3</p></title><p>О скрытой главе</p></notebody>
+          <notebody id="n_4"><title><p>4</p></title><p>Без ссылки</p></notebody>
+        </notes>
+        """;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Fb3NotesFollowTheirFirstSelectedReferenceWithoutRevivingClippedChapters(bool secondOnly)
+    {
+        var options = secondOnly ? new Options { Start = 2, End = 2 } : new Options();
+        using var config = WithSections(options, SectionsWithNotes);
+        using var getter = new LitresGetter(config);
+        using var book = await getter.Get(BookUrl);
+
+        var chapters = book.Chapters.ToArray();
+        Assert.Equal(secondOnly ? new[] { "Глава II" } : new[] { "Глава I", "Глава II" }, chapters.Select(c => c.Title));
+        var roots = chapters.Select(chapter =>
+        {
+            var doc = new HtmlDocument();
+            doc.LoadHtml(chapter.Content);
+            Assert.DoesNotContain("О скрытой главе", doc.DocumentNode.InnerText);
+            Assert.DoesNotContain("Без ссылки", doc.DocumentNode.InnerText);
+            return doc.DocumentNode;
+        }).ToArray();
+        var references = roots.SelectMany(root => root.Descendants("a"))
+            .Where(node => node.GetAttributeValue("role", "") == "doc-noteref").ToArray();
+        var notes = roots.SelectMany(root => root.Descendants())
+            .Where(node => node.GetAttributeValue("role", "") == "doc-footnote").ToArray();
+        Assert.Equal(secondOnly ? 1 : 4, references.Length);
+        Assert.Equal(secondOnly ? 1 : 2, notes.Length);
+        Assert.All(notes, note => Assert.Same(roots[0], note.OwnerDocument.DocumentNode));
+        Assert.Contains("Второй текст", roots[^1].InnerText);
+        var shared = Assert.Single(notes, node => node.InnerText.Contains("Общее примечание"));
+        Assert.Contains("Продолжение примечания", shared.InnerText);
+        Assert.True(shared.StreamPosition > chapters[0].Content.IndexOf(secondOnly ? "Второй текст" : "Первый текст", StringComparison.Ordinal));
+        foreach (var link in references)
+        {
+            var href = link.GetAttributeValue("href", "");
+            Assert.StartsWith("#", href);
+            var target = Assert.Single(notes, note => note.GetAttributeValue("id", "") == Uri.UnescapeDataString(href[1..]));
+            if (link.InnerText.Contains('1')) Assert.Contains("О заголовке", target.InnerText);
+            else Assert.Same(shared, target);
+        }
+        if (secondOnly)
+        {
+            Assert.DoesNotContain("Первый текст", roots[0].InnerText);
+            Assert.DoesNotContain("О заголовке", roots[0].InnerText);
+        }
+        else
+        {
+            Assert.Contains("1", references[0].InnerText);
+            Assert.True(references[0].StreamPosition < chapters[0].Content.IndexOf("Первый текст", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("<notebody id='n_87'><p>Вариант А</p></notebody><notebody id='n_87'><p>Вариант Б</p></notebody>")]
+    [InlineData("<notebody id='n_87'><title>87</title><p> </p></notebody>")]
+    [InlineData("<notebody id='n_87'><title>87</title><p>Вариант</p><clipped/></notebody>")]
+    public async Task UnresolvedFb3NoteKeepsVisibleNumberAndWarns(string bodies)
+    {
+        using var config = WithSections(new Options(), "<section><title>Раздел</title><p>Текст<note href='n_87'>87</note>.</p></section>" +
+            $"<notes show='0'>{bodies}</notes>");
+        using var getter = new LitresGetter(config);
+        using var book = await getter.Get(BookUrl);
+
+        var doc = new HtmlDocument();
+        doc.LoadHtml(Assert.Single(book.Chapters).Content);
+        Assert.Contains("87", doc.DocumentNode.InnerText);
+        Assert.DoesNotContain("Вариант", doc.DocumentNode.InnerText);
+        Assert.Contains(((AfAuditSupport.AuditLogger)config.Logger).Warnings,
+            warning => warning.Contains("сноск", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static BookGetterConfig WithSections(Options options, string sections = null)
+        => AfAuditSupport.Config(new AfAuditSupport.Handler(request => request.RequestUri.AbsolutePath switch
+        {
+            MetadataPath => Metadata(),
+            ExcerptPath => Fb3(sections ?? "<section><title>Первая</title><p>Начало</p></section>" +
+                "<section><title>Вторая</title><p>Продолжение</p><clipped/></section>" +
+                "<section><title>Недоступна</title><clipped/></section>"),
+            _ => throw new InvalidOperationException("Неожиданный запрос")
+        }), options);
+
     private static HttpResponseMessage Excerpt(string text = "Публичный отрывок.", string fileName = "sample.fb3", bool illustrated = false)
+        => Fb3("<section><title>Глава</title><p>" + WebUtility.HtmlEncode(text) + "</p>" +
+            (illustrated ? "<img src=\"illustration\" />" : "") + "</section>", fileName, illustrated);
+
+    private static HttpResponseMessage Fb3(string sections, string fileName = "sample.fb3", bool illustrated = false)
     {
         using var stream = new MemoryStream();
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
         {
             using (var body = zip.CreateEntry("fb3/body.xml").Open())
-                body.Write(Encoding.UTF8.GetBytes("<fb3-body><section><title>Глава</title><p>" + WebUtility.HtmlEncode(text) + "</p>" +
-                    (illustrated ? "<img src=\"illustration\" />" : "") + "</section></fb3-body>"));
+                body.Write(Encoding.UTF8.GetBytes("<fb3-body>" + sections + "</fb3-body>"));
             if (illustrated)
             {
                 using (var relations = zip.CreateEntry("fb3/_rels/body.xml.rels").Open())

@@ -181,7 +181,7 @@ public sealed class FanficsGetter(BookGetterConfig config) : GetterBase(config)
             var source = WebUtility.HtmlDecode(node.GetAttributeValue("data-src", null) ?? node.GetAttributeValue("src", null));
             if (!Uri.TryCreate(chapterUrl, source, out var uri) || uri.Scheme is not ("https" or "http"))
                 throw Invalid("вернул некорректный адрес иллюстрации");
-            var image = await SaveImage(uri);
+            var image = await SaveIllustration(uri);
             if (image == null) { node.Remove(); continue; }
             node.Attributes.RemoveAll();
             node.SetAttributeValue("src", image.FullName);

@@ -13,7 +13,7 @@
 //   getter.GetPreview (NoChapters=true) → быстрое «превью»: название, автор, обложка — для карточки в интерфейсе.
 //                                  Необязательное: обычные ошибки не роняют скачивание (HTTP 429 останавливает), а для сайтов, где
 //                                  такой проход всё равно качает всю книгу, оно отключено (NoPreviewGetters)
-//   getter.Get                   → полная книга со всеми главами и картинками
+//   getter.Get                   → полная книга. SinglePassGetterBase отдаёт карточку прямо из этого вызова.
 //   BuilderProvider.Get(format)  → сборка EPUB/FB2/CBZ/TXT в рабочую папку задания
 //   AdditionaFileBuilder         → доп. файлы (аудио, вложения), если включены в настройках
 //
@@ -280,14 +280,31 @@ public static class BookPipeline
             else await getter.Authorize();
             ct.ThrowIfCancellationRequested();
 
-            if (onPreview != null && SupportsPreview(getter.GetType()))
+            if (getter is SinglePassGetterBase singlePass && onPreview != null)
             {
+                // Карточка обязательна для самого скачивания. Повторять её при 403/404 или таймауте нельзя.
                 Stage(DownloadStage.Preview);
-                await TryPreviewAsync(getter, url, options, logger, onPreview, ct);
+                singlePass.OnPreview = metadata =>
+                {
+                    try { onPreview(BookPreview.From(metadata)); }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        logger.LogDebug("Не удалось показать карточку книги: {Type}", ex.GetType().Name);
+                    }
+                    Stage(DownloadStage.Downloading);
+                };
+            }
+            else
+            {
+                if (onPreview != null && SupportsPreview(getter.GetType()))
+                {
+                    Stage(DownloadStage.Preview);
+                    await TryPreviewAsync(getter, url, options, logger, onPreview, ct);
+                }
+                Stage(DownloadStage.Downloading);
             }
 
             // Полная загрузка: главы, картинки (если не выбрано «без картинок»), диапазон глав из options.Start/End
-            Stage(DownloadStage.Downloading);
             using var book = await getter.Get(url);
             ct.ThrowIfCancellationRequested();
             if (book.ContentKind == BookContentKind.Audio)

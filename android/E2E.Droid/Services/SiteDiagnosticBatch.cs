@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
+using Elib2Ebook.DomainServices.Extensions;
 using Elib2Ebook.DomainServices.Getters;
 using Elib2Ebook.DomainServices.Misc;
 
@@ -30,7 +31,9 @@ public sealed record SiteDiagnosticResult(SiteDiagnosticCase Case, SiteDiagnosti
 /// <summary>Последовательные пробы с отдельным итогом каждого примера, даже после ошибки или отмены.</summary>
 public static class SiteDiagnosticBatch
 {
-    public static readonly TimeSpan SiteTimeout = TimeSpan.FromSeconds(90);
+    // Резерв до минуты на необязательную обложку и ещё минуты на остальные этапы.
+    public static readonly TimeSpan SiteTimeout = TimeSpan.FromMinutes(2);
+    public static readonly TimeSpan MaxComicTimeout = TimeSpan.FromMinutes(10);
 
     public static async Task<IReadOnlyList<SiteDiagnosticResult>> RunAsync(
         IEnumerable<SiteDiagnosticCase> cases,
@@ -54,7 +57,7 @@ public static class SiteDiagnosticBatch
             else
             {
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                var timeout = siteTimeout ?? SiteTimeout;
+                var timeout = siteTimeout ?? item.Timeout;
                 limit.CancelAfter(timeout);
                 try
                 {
@@ -94,6 +97,8 @@ public static class SiteDiagnosticBatch
                 : "Сайт требует входа или не предоставил доступ; сохранённые учётные данные не использовались");
         if (error is OperationCanceledException or TimeoutException)
             return new(SiteDiagnosticStatus.Timeout, "Сработал таймаут отдельного запроса/операции загрузчика; параметры пробы и время ожидания — в журнале");
+        if (error is DdosGuardPageException)
+            return new(SiteDiagnosticStatus.AccessRestricted, DdosGuardPageException.Description);
         if (error is HttpRequestException http && http.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             return new(SiteDiagnosticStatus.AccessRestricted, $"HTTP {(int)http.StatusCode.Value}: сайт ограничил доступ; анонимная проба не доказывает дефект загрузчика");
         if (error is HttpRequestException unavailable && unavailable.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)

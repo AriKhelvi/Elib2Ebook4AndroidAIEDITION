@@ -3,6 +3,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Web;
+using Elib2Ebook.Domain.Book;
 using Elib2Ebook.DomainServices.Extensions;
 using Elib2Ebook.DomainServices.Getters;
 using HtmlAgilityPack;
@@ -70,8 +71,7 @@ public abstract partial class LitnetGetterBase
         {
             var anchor = block.QuerySelector("a[href*='/cycles']");
             if (anchor == null) continue;
-            var title = SeriesText(block.QuerySelector(".bn_book__cycles-more-description")).Trim('“', '”', '«', '»', '"');
-            AddSeriesLink(anchor, title);
+            AddSeriesLink(anchor, BooknetSeriesName(block));
         }
         if (links.Count == 0 && document.QuerySelector(".view-book-page-header-desktop__cycle") != null)
         {
@@ -116,6 +116,41 @@ public abstract partial class LitnetGetterBase
             links.TryAdd(target.AbsoluteUri, new BookSeriesLink(target, title));
             if (links.Count > BookSeriesLimits.MaximumSeries) throw new InvalidDataException("Сайт вернул слишком много циклов книги.");
         }
+    }
+
+    private static string BooknetSeriesName(HtmlNode block) =>
+        SeriesText(block.QuerySelector(".bn_book__cycles-more-description")).Trim('“', '”', '«', '»', '"').Trim();
+
+    // В карточке Booknet ссылка подписана «Серія (3 книги)». Название стоит рядом со ссылкой.
+    private Seria ReadBooknetSeries(HtmlDocument document, Uri bookUrl, int? priority = null)
+    {
+        var bookId = SeriesBookId(bookUrl);
+        if (bookId.Length == 0) return null;
+        foreach (var group in document.QuerySelectorAll(".bn_book__cycles"))
+        {
+            var current = group.QuerySelector(".bn_book__cycles-item.current");
+            var href = current?.QuerySelector("a.bn_book__cycles-item-link")?.GetAttributeValue("href", "");
+            if (string.IsNullOrWhiteSpace(href) || !Uri.TryCreate(bookUrl, WebUtility.HtmlDecode(href), out var selected) ||
+                !IsPublicSeriesHost(selected) || SeriesBookId(selected) != bookId) continue;
+            var more = group.QuerySelector(".bn_book__cycles-more");
+            var link = more?.QuerySelector("a[href*='/cycles']")?.GetAttributeValue("href", "");
+            if (string.IsNullOrWhiteSpace(link) || !Uri.TryCreate(bookUrl, WebUtility.HtmlDecode(link), out var target) ||
+                !IsSeriesUrl(target)) continue;
+            var name = BooknetSeriesName(more);
+            if (name.Length == 0) continue;
+            string selector;
+            try { selector = SeriesSelector(target); }
+            catch (InvalidDataException) { continue; }
+            if (selector.Length == 0) continue;
+            var position = SeriesPosition.Match(SeriesText(current.QuerySelector(".bn_book__cycles-item-number")));
+            return new Seria
+            {
+                Name = name,
+                Url = CanonicalSeriesUrl(target, selector),
+                Number = priority is > 0 ? priority.Value.ToString(CultureInfo.InvariantCulture) : position.Groups["number"].Value
+            };
+        }
+        return null;
     }
 
     public async Task<BookSeries> GetSeriesAsync(Uri seriesUrl)
