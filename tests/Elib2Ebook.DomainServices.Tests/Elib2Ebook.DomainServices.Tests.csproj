@@ -28,6 +28,7 @@
       <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Prodaman/Elib2Ebook.ExternalServices.Prodaman.csproj" />
       <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Litsovet/Elib2Ebook.ExternalServices.Litsovet.csproj" />
       <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Rulate/Elib2Ebook.ExternalServices.Rulate.csproj" />
+      <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.RoyalRoad/Elib2Ebook.ExternalServices.RoyalRoad.csproj" />
       <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Ficbook/Elib2Ebook.ExternalServices.Ficbook.csproj" />
       <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Fanfics/Elib2Ebook.ExternalServices.Fanfics.csproj" />
       <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Topotoon/Elib2Ebook.ExternalServices.Topotoon.csproj" />

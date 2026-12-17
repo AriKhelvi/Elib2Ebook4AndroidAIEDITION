@@ -9,28 +9,48 @@ using Microsoft.Extensions.Logging;
 
 namespace Elib2Ebook.ExternalServices.RoyalRoad;
 
-public class RoyalRoadGetter(BookGetterConfig config) : GetterBase(config)
+public class RoyalRoadGetter(BookGetterConfig config) : SinglePassGetterBase(config)
 {
     protected override Uri SystemUrl => new("https://royalroad.com/");
 
-    protected override string GetId(Uri url)
-        => url.GetSegment(2);
+    private static Uri BookUrl(Uri url)
+    {
+        if (!url.IsAbsoluteUri || url.Scheme is not ("http" or "https") ||
+            url.IdnHost is not ("royalroad.com" or "www.royalroad.com") ||
+            !url.IsDefaultPort || url.UserInfo.Length != 0)
+            throw new ArgumentException("Нужна ссылка на книгу Royal Road.", nameof(url));
+
+        var parts = url.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2 || parts[0] != "fiction" || !parts[1].All(char.IsAsciiDigit))
+            throw new ArgumentException("Не удалось определить номер книги Royal Road.", nameof(url));
+
+        // Сохраняем www и название книги. Из ссылки на главу берём адрес её книги.
+        var card = new UriBuilder(url) { Scheme = Uri.UriSchemeHttps, Port = -1, Fragment = "" };
+        var chapter = parts is [_, _, _, "chapter", _, ..] ? 3 : 2;
+        if (parts.Length > chapter + 1 && parts[chapter] == "chapter" && parts[chapter + 1].All(char.IsAsciiDigit))
+        {
+            card.Path = "/" + string.Join("/", parts, 0, chapter);
+            card.Query = "";
+        }
+        return card.Uri;
+    }
 
     public override async Task<Book> Get(Uri url)
     {
-        url = SystemUrl.MakeRelativeUri($"/fiction/{GetId(url)}");
-        var doc = await Config.Client.GetHtmlDocWithTriesAsync(url);
+        var card = BookUrl(url);
+        var doc = await Config.Client.GetHtmlDocWithTriesAsync(card);
 
-        var book = new Book(url)
+        // Параметры исходной ссылки не записываем в метаданные файла.
+        var source = new Uri(card.GetLeftPart(UriPartial.Path));
+        var book = new Book(source)
         {
-            Cover = await GetCover(doc, url),
-            Chapters = await FillChapters(doc, url),
+            Cover = await GetCover(doc, source),
             Title = doc.GetTextBySelector("h1"),
-            Author = GetAuthor(doc, url),
+            Author = GetAuthor(doc, source),
             Annotation = doc.QuerySelector("div.description div.hidden-content")?.InnerHtml,
         };
 
-        return book;
+        return await CompleteBookAsync(book, () => FillChapters(doc, source));
     }
 
     private async Task<IEnumerable<Chapter>> FillChapters(HtmlDocument doc, Uri url)
@@ -87,7 +107,7 @@ public class RoyalRoadGetter(BookGetterConfig config) : GetterBase(config)
         var a = doc.QuerySelector("div.fic-header h4 a[href*=profile]");
         return a == null ?
             new Author("Royalroad") :
-            new Author(a.GetText(), SystemUrl.MakeRelativeUri(a.Attributes["href"].Value));
+            new Author(a.GetText(), url.MakeRelativeUri(a.Attributes["href"].Value));
     }
 
     private Task<TempFile> GetCover(HtmlDocument doc, Uri uri)
