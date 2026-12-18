@@ -3,6 +3,7 @@ using Elib2Ebook.Domain.Common;
 using Elib2Ebook.DomainServices.Configs;
 using Elib2Ebook.DomainServices.Extensions;
 using Elib2Ebook.DomainServices.Getters;
+using Elib2Ebook.DomainServices.Misc;
 using HtmlAgilityPack;
 using HtmlAgilityPack.CssSelectors.NetCore;
 using Microsoft.Extensions.Logging;
@@ -61,7 +62,8 @@ public class RoyalRoadGetter(BookGetterConfig config) : SinglePassGetterBase(con
             return result;
         }
 
-        foreach (var bookChapter in GetToc(doc, url))
+        var toc = RoyalRoadTableOfContents.Read(doc, url);
+        foreach (var bookChapter in SliceToc(toc, c => c.Title))
         {
             var chapter = new Chapter();
             Config.Logger.LogInformation($"Загружаю главу {bookChapter.Title.CoverQuotes()}");
@@ -82,6 +84,8 @@ public class RoyalRoadGetter(BookGetterConfig config) : SinglePassGetterBase(con
     {
         var doc = await Config.Client.GetHtmlDocWithTriesAsync(url);
         var content = doc.QuerySelector("div.chapter-content");
+        if (content == null || (string.IsNullOrWhiteSpace(content.GetText()) && content.QuerySelector("img") == null))
+            throw new IncompleteBookException("Royal Road не вернул содержимое главы.");
 
         foreach (var node in content.QuerySelectorAll("p, span"))
         {
@@ -91,15 +95,13 @@ public class RoyalRoadGetter(BookGetterConfig config) : SinglePassGetterBase(con
         return content.InnerHtml.AsHtmlDoc();
     }
 
-    private IEnumerable<UrlChapter> GetToc(HtmlDocument doc, Uri url)
+    /// <summary>Полное оглавление из HTML открытой карточки, без повторного запроса к сайту.</summary>
+    public static IReadOnlyList<(Uri Url, string Title)> ParseTableOfContents(string html, Uri url)
     {
-        var result = doc
-            .QuerySelectorAll("tr.chapter-row")
-            .Select(r => r.QuerySelector("a[href^=/fiction/]"))
-            .Select(a => new UrlChapter(url.MakeRelativeUri(a.Attributes["href"].Value), a.GetText()))
-            .ToList();
-
-        return SliceToc(result, c => c.Title);
+        var card = BookUrl(url);
+        var doc = new HtmlDocument();
+        doc.LoadHtml(html);
+        return RoyalRoadTableOfContents.Read(doc, card);
     }
 
     private Author GetAuthor(HtmlDocument doc, Uri url)
