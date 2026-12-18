@@ -52,6 +52,7 @@ public sealed class BookRecord
     public List<string> Formats { get; set; } = [];
 
     public bool NoImage { get; set; }
+    public bool BrowserMode { get; set; }
     public bool BoostyFollowPostLinks { get; set; }
     public bool SeparateEditions { get; set; }
 

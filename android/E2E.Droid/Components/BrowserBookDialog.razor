@@ -1,0 +1,92 @@
+@inject DownloadManager Downloads
+@inject FormState Form
+@inject AppSettings Settings
+@inject IJSRuntime Js
+
+<button type="button" class="icon-button browser-book" aria-label="Собрать книгу в браузере"
+        title="Собрать книгу в браузере" aria-haspopup="dialog" disabled="@(Disabled || _opening || Downloads.IsBusy)" @onclick="Open">
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round">
+        <polygon stroke-width="1.9" points="16,1.6 24.46,4.35 29.7,11.55 29.7,20.45 24.46,27.65 16,30.4 7.54,27.65 2.3,20.45 2.3,11.55 7.54,4.35" />
+        @if (Settings.BrowserBookUsed)
+        {
+            <path stroke-width="1.35" stroke-linecap="round" d="M5 13l1.45 6L8 14.6 9.55 19 11 13m2 0 1.45 6L16 14.6 17.55 19 19 13m2 0 1.45 6L24 14.6 25.55 19 27 13" />
+        }
+        else
+        {
+            <path stroke-width="3" stroke-linecap="round" d="M16 9v8.5M16 23v.1" />
+        }
+    </svg>
+</button>
+
+<dialog @ref="_dialog" class="account-export-dialog browser-book-dialog" aria-labelledby="browser-book-title" aria-describedby="browser-book-hint">
+    <form @onsubmit="Start" @onsubmit:preventDefault>
+        <h2 id="browser-book-title">Сборка в браузере</h2>
+        <p id="browser-book-hint" class="supporting-text flush">Откройте оглавление и нажмите «Подтвердить» справа вверху. Браузер сам пройдёт по главам на этом сайте и соберёт текст без иллюстраций.</p>
+        <label class="text-field">
+            <span class="text-field-label">Ссылка на книгу</span>
+            <input class="text-field-input" inputmode="url" enterkeyhint="go" placeholder="https://…" autocomplete="off"
+                   autocapitalize="none" spellcheck="false" maxlength="4096" autofocus @bind="_url" @bind:event="oninput"
+                   @bind:after="ClearError" />
+        </label>
+        @if (_error != null)
+        {
+            <p role="alert" class="supporting-text warning">@_error</p>
+        }
+        <div class="segmented" role="group" aria-label="Формат книги">
+            @foreach (var format in FormatSupport.TextFormats)
+            {
+                var selected = _format == format;
+                <button type="button" class="segment @(selected ? "selected" : "")" aria-pressed="@(selected ? "true" : "false")" @onclick="() => _format = format">
+                    @if (selected) { <Icon Name="check" Size="18" /> }
+                    @FormatSupport.Label(format)
+                </button>
+            }
+        </div>
+        <div class="card-actions compact">
+            <button type="button" class="btn btn-text" @onclick="Close">Отмена</button>
+            <button type="submit" class="btn btn-filled" disabled="@(_opening || Disabled || Downloads.IsBusy || string.IsNullOrWhiteSpace(_url))">Открыть</button>
+        </div>
+    </form>
+</dialog>
+
+@code {
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string Format { get; set; }
+    private ElementReference _dialog;
+    private string _url = "", _format, _error;
+    private bool _opening;
+
+    private async Task Open()
+    {
+        var urls = Formatting.ParseUrls(Form.Urls);
+        _url = urls.Count == 1 ? urls[0] : "";
+        _format = FormatSupport.TextFormats.Contains(Format) ? Format : Settings.TextFormat;
+        ClearError();
+        await Js.InvokeVoidAsync("e2e.browserBook.open", _dialog);
+    }
+
+    private void ClearError() => _error = null;
+    private async Task Close() => await Js.InvokeVoidAsync("e2e.browserBook.close", _dialog);
+
+    private async Task Start()
+    {
+        if (_opening || Disabled || Downloads.IsBusy) return;
+        var input = _url.Trim();
+        if (!input.Contains("://", StringComparison.Ordinal)) input = "https://" + input;
+        if (input.Any(char.IsWhiteSpace) || !BrowserBook.TryAddress(input, out var address))
+        {
+            _error = "Введите одну HTTPS-ссылку на текстовую книгу без ключей доступа. Для манги и аудио используйте обычное скачивание.";
+            return;
+        }
+        _opening = true;
+        try
+        {
+            await Close();
+            await Downloads.StartAsync(new DownloadRequest
+            {
+                Urls = [address.AbsoluteUri], Formats = [_format], NoImage = true, BrowserMode = true
+            });
+        }
+        finally { _opening = false; }
+    }
+}

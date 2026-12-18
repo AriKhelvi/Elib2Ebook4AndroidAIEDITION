@@ -69,6 +69,7 @@ public sealed class DownloadRequest
 
     /// <summary>«Скачать без картинок» (--no-image). Для CBZ не применяется — там нужны именно картинки.</summary>
     public bool NoImage { get; init; }
+    public bool BrowserMode { get; init; }
     public bool BoostyFollowPostLinks { get; init; }
     /// <summary>Версии выбраны явно: аудио скачивается отдельным ZIP, не дублируется в дополнениях текста.</summary>
     public bool SeparateEditions { get; init; }
@@ -100,6 +101,7 @@ public sealed class DownloadRequest
         {
             Urls = [record.Url], Formats = formats.Count > 0 ? formats : [FormatSupport.ForUrl(record.Url, textFormat)],
             NoImage = record.NoImage,
+            BrowserMode = record.BrowserMode,
             BoostyFollowPostLinks = record.BoostyFollowPostLinks,
             SeparateEditions = record.SeparateEditions,
             AccountIdByHost = record.AccountId == null ? null : new Dictionary<string, string> { [host] = record.AccountId },
@@ -135,7 +137,8 @@ public sealed class DownloadManager(
     ILitnetSessionProvider litnetSessions = null,
     CredentialStore credentials = null,
     OwnerDiagnosticsService ownerDiagnostics = null,
-    JaomixChallengeService challenges = null)
+    JaomixChallengeService challenges = null,
+    IBookBrowser browser = null)
 {
     /// <summary>Журнал ограничен, чтобы книга на тысячу глав не съела память.</summary>
     private const int MaxLogLines = 3000;
@@ -245,7 +248,13 @@ public sealed class DownloadManager(
             return false;
         }
 
-        if (request.Urls.Any(BookSeriesService.IsSeriesUrl))
+        if (request.BrowserMode && (browser == null || request.Urls.Count != 1 ||
+            !BrowserBook.TryAddress(request.Urls[0], out _)))
+        {
+            toasts.Show("Нужна одна HTTPS-ссылка на страницу текстовой книги с оглавлением.", ToastKind.Error, 8);
+            return false;
+        }
+        if (!request.BrowserMode && request.Urls.Any(BookSeriesService.IsSeriesUrl))
         {
             toasts.Show("Это ссылка на серию. Сначала выберите книги на главном экране.", ToastKind.Error, 8);
             return false;
@@ -292,7 +301,8 @@ public sealed class DownloadManager(
             // Android 13+: без разрешения не будет видно прогресса в шторке (сама загрузка всё равно пойдёт)
             await platform.RequestNotificationPermissionAsync();
 
-            try { request = await CaptureAccountsAsync(request); }
+            // Встроенный браузер сам показывает страницу. Не подключаем входы и зеркала загрузчиков.
+            try { if (!request.BrowserMode) request = await CaptureAccountsAsync(request); }
             catch (Exception error)
             {
                 toasts.Show(LogText.Clean(error is LitnetAuthStorageException ? error.Message :
@@ -640,7 +650,8 @@ public sealed class DownloadManager(
                         NotifyChanged();
                     }
                 }, ct, request.MirrorByUrl?.GetValueOrDefault(url), mirrorSelectionCaptured: request.MirrorByUrl != null,
-                    fullTrace: job.FullTrace, report: report, configureGetter: challenges == null ? null : challenges.ConfigureGetter);
+                    fullTrace: job.FullTrace, report: report, configureGetter: challenges == null ? null : challenges.ConfigureGetter,
+                    browser: request.BrowserMode ? browser : null);
 
                 // Отменили, пока ядро работало: сохранять уже нечего
                 ct.ThrowIfCancellationRequested();
@@ -707,7 +718,7 @@ public sealed class DownloadManager(
                 report.Fail(new OperationCanceledException(), cancelled: true);
                 return;
             }
-            catch (Elib2Ebook.ExternalServices.Jaomix.JaomixCaptchaCancelledException ex)
+            catch (Exception ex) when (ex is Elib2Ebook.ExternalServices.Jaomix.JaomixCaptchaCancelledException or BrowserBookCancelledException)
             {
                 report.Fail(ex, cancelled: true);
                 Cancel();
@@ -912,7 +923,7 @@ public sealed class DownloadManager(
         var mirror = request.MirrorByUrl?.GetValueOrDefault(url);
         var selected = request.AccountSnapshots?.GetValueOrDefault(accountHost);
         var provider = request.AccountSnapshots != null ? request.CapturedLitnet : litnetSessions;
-        var browserLogin = host == "litnet.com" && provider != null && mirror?.TrustCredentials != false
+        var browserLogin = !request.BrowserMode && host == "litnet.com" && provider != null && mirror?.TrustCredentials != false
             && selected?.Credential.Session?.Kind != BrowserSiteSession.Kind;
         var manualHost = request.CredentialHost ?? (request.Urls.Count > 0 ? request.CredentialHostFor(request.Urls[0]) : null);
         var manual = host == manualHost && !string.IsNullOrWhiteSpace(request.Login) && !string.IsNullOrWhiteSpace(request.Password);
@@ -932,7 +943,7 @@ public sealed class DownloadManager(
         var formats = request.FormatsFor(url);
         var options = new Options
         {
-            Url = [request.CanonicalUrl(url)],
+            Url = [request.BrowserMode ? url : request.CanonicalUrl(url)],
             Format = formats,
             SimpleEpub = formats.Contains("epub") && settings.SimpleEpub,
             Login = browserLogin ? null : NullIfEmpty(credential?.Login),
@@ -953,8 +964,8 @@ public sealed class DownloadManager(
             End = request.End,
             StartName = NullIfEmpty(request.StartName),
             EndName = NullIfEmpty(request.EndName),
-            Cover = settings.Cover,
-            Additional = settings.Additional && (!separateEditions || additionalTypes.Count > 0),
+            Cover = !request.BrowserMode && settings.Cover,
+            Additional = !request.BrowserMode && settings.Additional && (!separateEditions || additionalTypes.Count > 0),
             AdditionalTypes = additionalTypes,
             BookNamePattern = settings.BookNamePattern,
             ChapterCachePath = Path.Combine(FileSystem.AppDataDirectory, "chapter-cache", accountKey ?? string.Empty),
@@ -1036,6 +1047,7 @@ public sealed class DownloadManager(
         Url = url,
         Formats = request.FormatsFor(url).ToList(),
         NoImage = request.NoImage,
+        BrowserMode = request.BrowserMode,
         BoostyFollowPostLinks = request.BoostyFollowPostLinks && IsBoostyPostUrl(request, url),
         SeparateEditions = request.SeparateEditions && BookEditionService.CanLookup(request.CanonicalUrl(url)),
         AccountId = request.MirrorByUrl?.GetValueOrDefault(url)?.TrustCredentials == false ? null

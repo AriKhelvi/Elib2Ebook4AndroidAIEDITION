@@ -21,6 +21,7 @@
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Boovel/Elib2Ebook.ExternalServices.Boovel.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Jaomix/Elib2Ebook.ExternalServices.Jaomix.csproj" />
     <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.Rulate/Elib2Ebook.ExternalServices.Rulate.csproj" />
+    <ProjectReference Include="../../src/ExternalServices/Elib2Ebook.ExternalServices.RoyalRoad/Elib2Ebook.ExternalServices.RoyalRoad.csproj" />
     <Using Include="Xunit" />
     <Using Include="Microsoft.Maui.ApplicationModel" />
     <Using Include="Microsoft.Maui.Storage" />
@@ -48,6 +49,7 @@
     <Compile Include="../E2E.Droid/Services/SavedFile.cs" Link="Shared/SavedFile.cs" />
     <Compile Include="../E2E.Droid/Services/BookRecord.cs" Link="Shared/BookRecord.cs" />
     <Compile Include="../E2E.Droid/Services/BookPipeline.cs" Link="Shared/BookPipeline.cs" />
+    <Compile Include="../E2E.Droid/Services/BrowserBook.cs" Link="Shared/BrowserBook.cs" />
     <Compile Include="../E2E.Droid/Services/MangaDownloadLimit.cs" Link="Shared/MangaDownloadLimit.cs" />
     <Compile Include="../E2E.Droid/Services/GetterResolver.cs" Link="Shared/GetterResolver.cs" />
     <Compile Include="../E2E.Droid/Services/MirrorStore.cs" Link="Shared/MirrorStore.cs" />

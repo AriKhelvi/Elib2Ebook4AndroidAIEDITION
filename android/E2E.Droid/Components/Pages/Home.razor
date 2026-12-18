@@ -108,24 +108,27 @@
 
     <!-- Ссылка -->
     <div class="field">
-        <div class="text-field multiline has-trailing @(Downloads.IsRunning ? "disabled" : "")">
-            <label class="text-field-label" for="url-input">Ссылка на книгу</label>
-            <textarea id="url-input" class="text-field-input" rows="@UrlRows"
-                      placeholder="https://author.today/work/…"
-                      autocapitalize="off" autocomplete="off" spellcheck="false" inputmode="url"
-                      disabled="@Downloads.IsRunning"
-                      @bind="Form.Urls" @bind:event="oninput" @bind:after="OnUrlsChanged"></textarea>
-            @if (!Downloads.IsRunning)
-            {
-                @if (string.IsNullOrWhiteSpace(Form.Urls))
+        <div class="book-address">
+            <div class="text-field multiline has-trailing @(Downloads.IsRunning ? "disabled" : "")">
+                <label class="text-field-label" for="url-input">Ссылка на книгу</label>
+                <textarea id="url-input" class="text-field-input" rows="@UrlRows"
+                          placeholder="https://…"
+                          autocapitalize="off" autocomplete="off" spellcheck="false" inputmode="url"
+                          disabled="@Downloads.IsRunning"
+                          @bind="Form.Urls" @bind:event="oninput" @bind:after="OnUrlsChanged"></textarea>
+                @if (!Downloads.IsRunning)
                 {
-                    <button type="button" class="icon-button text-field-trailing" aria-label="Вставить ссылку из буфера" @onclick="Paste"><Icon Name="paste" /></button>
+                    @if (string.IsNullOrWhiteSpace(Form.Urls))
+                    {
+                        <button type="button" class="icon-button text-field-trailing" aria-label="Вставить ссылку из буфера" @onclick="Paste"><Icon Name="paste" /></button>
+                    }
+                    else
+                    {
+                        <button type="button" class="icon-button text-field-trailing" aria-label="Очистить" @onclick="ClearUrls"><Icon Name="close" /></button>
+                    }
                 }
-                else
-                {
-                    <button type="button" class="icon-button text-field-trailing" aria-label="Очистить" @onclick="ClearUrls"><Icon Name="close" /></button>
-                }
-            }
+            </div>
+            <BrowserBookDialog Format="@_format" Disabled="@(_starting || _findingSeries || _findingEditions)" />
         </div>
         @if (_containsSeriesLinks)
         {
@@ -135,7 +138,7 @@
         }
         else if (_unsupportedHost != null)
         {
-            <p class="supporting-text warning">Сайт @_unsupportedHost не поддерживается — список сайтов во вкладке «Сайты».</p>
+            <p class="supporting-text">Для @_unsupportedHost попробуйте сборку в браузере. Нажмите значок справа от ссылки.</p>
         }
         else
         {

@@ -193,7 +193,7 @@ public static class BookPipeline
     /// <exception cref="OperationCanceledException">Если загрузку отменили.</exception>
     public static async Task<BookJobResult> RunAsync(Options options, ILogger logger, Action<BookPreview> onPreview, CancellationToken ct,
         SiteMirrorRoute mirrorRoute = null, bool mirrorSelectionCaptured = false, FullDiagnosticTrace fullTrace = null,
-        OperationReport report = null, Action<GetterBase, BookGetterConfig> configureGetter = null)
+        OperationReport report = null, Action<GetterBase, BookGetterConfig> configureGetter = null, IBookBrowser browser = null)
     {
         report ??= OperationReport.Current ?? new OperationReport();
         using var reportScope = report.Activate();
@@ -202,7 +202,8 @@ public static class BookPipeline
         Directory.CreateDirectory(options.TempPath);
 
         var url = options.Url.First().AsUri();
-        if (!mirrorSelectionCaptured) mirrorRoute ??= GetterResolver.ResolveMirror(url);
+        if (browser != null) mirrorRoute = null;
+        else if (!mirrorSelectionCaptured) mirrorRoute ??= GetterResolver.ResolveMirror(url);
         if (mirrorRoute != null)
         {
             url = mirrorRoute.Canonicalize(url);
@@ -230,13 +231,16 @@ public static class BookPipeline
                 Session = options.SiteSession == null ? null : new { options.SiteSession.Kind, options.SiteSession.Host, options.SiteSession.AccessToken },
                 Mirror = mirrorRoute
             }));
-        var config = BookGetterConfig.GetDefault(options, logger, mirrorRoute, fullTrace);
-        config.CancellationToken = ct;
-        MangaDownloadLimit.Apply(config, url);
+        var config = browser == null ? BookGetterConfig.GetDefault(options, logger, mirrorRoute, fullTrace) : null;
+        if (config != null)
+        {
+            config.CancellationToken = ct;
+            MangaDownloadLimit.Apply(config, url);
+        }
 
         // Ядро не принимает CancellationToken — обрываем запросы, освобождая HttpClient.
         // Текущий запрос упадёт с исключением, а дальше мы превратим его в OperationCanceledException.
-        await using var registration = ct.Register(() =>
+        await using var registration = config == null ? default : ct.Register(() =>
         {
             try
             {
@@ -261,6 +265,16 @@ public static class BookPipeline
         }
         try
         {
+            if (browser != null)
+            {
+                Stage(DownloadStage.Preview);
+                using var captured = await BrowserBook.ReadAsync(browser, url, options, logger, metadata =>
+                {
+                    onPreview?.Invoke(metadata);
+                    Stage(DownloadStage.Downloading);
+                }, ct);
+                return await BuildAsync(captured);
+            }
             // Внимание: GetterBase.Dispose() освобождает весь config (HttpClient, временную папку)
             using var getter = GetterResolver.Create(config, url);
             configureGetter?.Invoke(getter, config);
@@ -306,36 +320,7 @@ public static class BookPipeline
 
             // Полная загрузка: главы, картинки (если не выбрано «без картинок»), диапазон глав из options.Start/End
             using var book = await getter.Get(url);
-            ct.ThrowIfCancellationRequested();
-            if (book.ContentKind == BookContentKind.Audio)
-            {
-                // Числовой URL ЛитРес раскрывает тип издания только после получения карточки.
-                // Аудиокнигу никогда не превращаем в пустой EPUB/FB2 или россыпь дополнений.
-                options.Format = [AudioZipBuilder.Format];
-                onPreview?.Invoke(BookPreview.From(book));
-            }
-            Stage(DownloadStage.Validation);
-            if (!options.NoChapters) CheckDownloadedContent(book, logger);
-
-            // Один и тот же Book собирается во все выбранные форматы; файлы пишутся в options.SavePath
-            foreach (var format in options.Format)
-            {
-                Stage(DownloadStage.Building, "сборка " + format);
-                await BuilderProvider.Get(format, options, logger, ct).Build(book);
-                ct.ThrowIfCancellationRequested();
-            }
-
-            if (options.Additional && book.ContentKind != BookContentKind.Audio)
-            {
-                Stage(DownloadStage.AdditionalFiles);
-                // Дополнительные файлы кладутся в подпапку «Автор - Название/…»
-                await new AdditionaFileBuilder(options, logger).Build(book);
-            }
-
-            var files = Directory.EnumerateFiles(options.SavePath, "*", SearchOption.AllDirectories).ToList();
-            Stage(DownloadStage.Completed);
-            // Обложку забираем до выхода: временные файлы книги удалятся вместе с book
-            return new BookJobResult(BookInfo.From(book), options.SavePath, files);
+            return await BuildAsync(book);
         }
         catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
         {
@@ -354,7 +339,34 @@ public static class BookPipeline
         }
         finally
         {
-            config.Dispose();
+            config?.Dispose();
+        }
+
+        async Task<BookJobResult> BuildAsync(Book book)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (book.ContentKind == BookContentKind.Audio)
+            {
+                // Числовой URL ЛитРес раскрывает тип издания только после получения карточки.
+                options.Format = [AudioZipBuilder.Format];
+                onPreview?.Invoke(BookPreview.From(book));
+            }
+            Stage(DownloadStage.Validation);
+            if (!options.NoChapters) CheckDownloadedContent(book, logger);
+            foreach (var format in options.Format)
+            {
+                Stage(DownloadStage.Building, "сборка " + format);
+                await BuilderProvider.Get(format, options, logger, ct).Build(book);
+                ct.ThrowIfCancellationRequested();
+            }
+            if (options.Additional && book.ContentKind != BookContentKind.Audio)
+            {
+                Stage(DownloadStage.AdditionalFiles);
+                await new AdditionaFileBuilder(options, logger).Build(book);
+            }
+            var files = Directory.EnumerateFiles(options.SavePath, "*", SearchOption.AllDirectories).ToList();
+            Stage(DownloadStage.Completed);
+            return new BookJobResult(BookInfo.From(book), options.SavePath, files);
         }
     }
 

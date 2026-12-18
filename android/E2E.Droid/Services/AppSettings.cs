@@ -20,6 +20,12 @@ public sealed class AppSettings
     /// <summary>Любая настройка изменилась (интерфейс может перерисоваться).</summary>
     public event Action Changed;
 
+    public bool BrowserBookUsed
+    {
+        get => P.Get(nameof(BrowserBookUsed), false);
+        set => Set(nameof(BrowserBookUsed), value);
+    }
+
     /// <summary>Последние выбранные форматы (--format): epub, fb2, cbz, txt. Запоминаются автоматически.</summary>
     public IReadOnlyList<string> Formats
     {

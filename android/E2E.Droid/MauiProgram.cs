@@ -59,6 +59,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<ILogStorage, AndroidLogStorage>();
         builder.Services.AddSingleton<IPlatformServices, AndroidPlatformServices>();
         builder.Services.AddSingleton<DownloadManager>();
+        builder.Services.AddSingleton<IBookBrowser, AndroidBookBrowser>();
         builder.Services.AddSingleton<BookActions>();
         builder.Services.AddSingleton<DiagnosticsRunner>();
 
