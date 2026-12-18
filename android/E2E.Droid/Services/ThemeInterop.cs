@@ -14,10 +14,18 @@ public static class ThemeInterop
 {
     /// <summary>Вызывается из app.js при каждой смене темы (в том числе когда «как в системе» переключилась вместе с системой).</summary>
     /// <param name="dark">Тёмная тема (тёмная или AMOLED).</param>
-    /// <param name="background">Цвет фона темы (#RRGGBB).</param>
+    /// <param name="colors">Цвета фона, текста, подсказки и основной кнопки из m3.css.</param>
     [JSInvokable("ApplyNativeTheme")]
-    public static void ApplyNativeTheme(bool dark, string background)
-        => MauiProgram.Services?.GetService<IPlatformServices>()?.ApplyTheme(dark, background);
+    public static void ApplyNativeTheme(bool dark, string[] colors)
+    {
+        if (colors is not { Length: 5 } || colors.Any(color => color is not { Length: 7 } ||
+            color[0] != '#' || !color.Skip(1).All(Uri.IsHexDigit))) return;
+        Palette = colors.Select(c => Color.FromArgb(c)).ToArray();
+        MauiProgram.Services?.GetService<IPlatformServices>()?.ApplyTheme(dark, colors[0]);
+    }
+
+    internal static Color[] Palette { get; private set; } =
+        [Color.FromArgb("#F8F9FF"), Color.FromArgb("#191C20"), Color.FromArgb("#43474E"), Color.FromArgb("#0061A4"), Colors.White];
 
     /// <summary>Повторно читает системную палитру после возвращения из фона: обои могли измениться.</summary>
     [JSInvokable("ReadDynamicPalette")]

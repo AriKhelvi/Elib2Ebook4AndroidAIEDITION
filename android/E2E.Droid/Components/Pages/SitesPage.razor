@@ -16,7 +16,7 @@
             </button>
             @if (_showSupported)
             {
-                <div id="supported-site-list" class="expand-body">
+                <div id="supported-site-list" class="expand-body site-catalog">
                     <p class="card-note">Сайты с загрузчиком в этой сборке. Откройте сайт, найдите книгу и поделитесь ею в E2E.</p>
                     @if (_sites == null)
                     {
@@ -28,7 +28,7 @@
                         var disabled = Filter(site => site.DisabledReason != null);
                         <label class="search-bar">
                             <Icon Name="search" />
-                            <input type="search" placeholder="Поиск поддерживаемого сайта" aria-label="Поиск поддерживаемого сайта" @bind="_search" @bind:event="oninput" />
+                            <input type="search" placeholder="Найти сайт" aria-label="Поиск поддерживаемого сайта" @bind="_search" @bind:event="oninput" />
                         </label>
                         @if (available.Count > 0)
                         {

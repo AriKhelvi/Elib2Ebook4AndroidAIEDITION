@@ -31,7 +31,7 @@ public sealed class AndroidJaomixChallengeBrowser : IJaomixChallengeBrowser
                 manager.Flush();
             }
             ct.ThrowIfCancellationRequested();
-            var page = new ChallengePage(session, challenge.UserAgent, root.BackgroundColor);
+            var page = new ChallengePage(session, challenge.UserAgent);
             using var cancellation = ct.Register(() => MainThread.BeginInvokeOnMainThread(page.Cancel));
             try
             {
@@ -67,27 +67,24 @@ public sealed class AndroidJaomixChallengeBrowser : IJaomixChallengeBrowser
         private Uri _loaded;
         public Task<IReadOnlyList<Cookie>> Result => _completion.Task;
 
-        public ChallengePage(JaomixChallengeSession session, string userAgent, Color appSurface)
+        public ChallengePage(JaomixChallengeSession session, string userAgent)
         {
             _session = session;
             Title = "Проверка Jaomix";
-            var systemDark = Application.Current?.RequestedTheme == AppTheme.Dark;
-            var surface = appSurface is { Alpha: > 0.99f } ? appSurface : Color.FromArgb(systemDark ? "#111418" : "#F8F9FF");
-            var dark = surface.Red * 0.2126 + surface.Green * 0.7152 + surface.Blue * 0.0722 < 0.5;
-            var primary = Color.FromArgb(dark ? "#9ECAFF" : "#0061A4");
-            BackgroundColor = surface;
+            var colors = ThemeInterop.Palette;
+            BackgroundColor = colors[0];
             var title = new Label { Text = "Проверка Jaomix", FontSize = 16, FontAttributes = FontAttributes.Bold,
-                TextColor = Color.FromArgb(dark ? "#E1E2E8" : "#191C20"), VerticalOptions = LayoutOptions.Center };
+                TextColor = colors[1], VerticalOptions = LayoutOptions.Center };
             _notice = new Label
             {
                 Text = "Решите CAPTCHA на странице. Затем нажмите «Продолжить скачивание». Вход в другой аккаунт в этом окне недоступен.",
-                FontSize = 13, TextColor = Color.FromArgb(dark ? "#C3C7CF" : "#43474E")
+                FontSize = 13, TextColor = colors[2]
             };
-            var cancel = new Button { Text = "Отмена", BackgroundColor = Colors.Transparent, TextColor = primary,
+            var cancel = new Button { Text = "Отмена", BackgroundColor = Colors.Transparent, TextColor = colors[3],
                 FontSize = 14, MinimumHeightRequest = 48, CornerRadius = 24, BorderWidth = 0, Padding = new Thickness(12, 8) };
             cancel.Clicked += (_, _) => Cancel();
-            _continue = new Button { Text = "Продолжить скачивание", BackgroundColor = primary,
-                TextColor = Color.FromArgb(dark ? "#003258" : "#FFFFFF"), FontSize = 14, MinimumHeightRequest = 48,
+            _continue = new Button { Text = "Продолжить скачивание", BackgroundColor = colors[3],
+                TextColor = colors[4], FontSize = 14, MinimumHeightRequest = 48, LineBreakMode = LineBreakMode.WordWrap,
                 CornerRadius = 24, BorderWidth = 0, Padding = new Thickness(24, 10), Margin = new Thickness(0, 8, 0, 0), IsEnabled = false };
             _continue.Clicked += (_, _) => Complete();
             var header = new Grid { Padding = new Thickness(12, 8),

@@ -148,7 +148,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    :root {
+    :root,
+    :root[data-theme] {
         --dur: 0ms;
     }
 }
@@ -206,6 +207,7 @@ code {
 
 /* На e-ink ссылки того же чёрного цвета, что и текст, — отличаем их подчёркиванием */
 :root[data-theme="eink"] .page-intro a,
+:root[data-theme="eink"] .supporting-text a,
 :root[data-theme="eink"] .book-meta a {
     text-decoration: underline;
 }
@@ -217,6 +219,14 @@ code {
 :focus-visible {
     outline: 2px solid var(--md-primary);
     outline-offset: 2px;
+}
+
+/* Края строк обрезаны скруглением карточки. Рамка фокуса остаётся внутри. */
+.list-item:focus-visible,
+.book-tile-main:focus-visible,
+.menu-item:focus-visible,
+.nav-item:focus-visible {
+    outline-offset: -3px;
 }
 
 .icon {
@@ -244,8 +254,8 @@ code {
     pointer-events: none;
 }
 
-.icon-button:active::after,
-.btn:active::after,
+.icon-button:not(:disabled):active::after,
+.btn:not(:disabled):active::after,
 .book-tile-main:active::after,
 button.list-item:active::after,
 a.list-item:active::after,
@@ -393,6 +403,9 @@ button.assist-chip:active::after,
     right: 8px;
     z-index: 21;
     min-width: 232px;
+    max-width: calc(100% - 16px);
+    max-height: calc(100% - 64px);
+    overflow-y: auto;
     padding: 8px 0;
     border-radius: 4px;
     border: var(--menu-border);
@@ -408,8 +421,9 @@ button.assist-chip:active::after,
     display: flex;
     align-items: center;
     gap: 12px;
-    height: 48px;
-    padding: 0 12px;
+    flex-shrink: 0;
+    min-height: 48px;
+    padding: 8px 12px;
     border: none;
     background: transparent;
     color: var(--md-on-surface);
@@ -443,6 +457,7 @@ button.assist-chip:active::after,
     max-width: 720px;
     margin: 0 auto;
     padding: 8px 16px 24px;
+    overflow-wrap: anywhere;
     display: flex;
     flex-direction: column;
     gap: 24px;
@@ -572,28 +587,23 @@ button.assist-chip:active::after,
     align-items: center;
     justify-content: center;
     gap: 8px;
-    height: 40px;
-    padding: 0 24px;
+    min-height: 48px;
+    max-width: 100%;
+    padding: 12px 24px;
     border: none;
-    border-radius: 20px;
+    border-radius: 24px;
     font-size: 14px;
     line-height: 20px;
     font-weight: 500;
     letter-spacing: 0.1px;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
     text-decoration: none;
     cursor: pointer;
 }
 
-.book-list-actions .btn {
-    min-height: 48px;
-    height: auto;
-    max-width: 100%;
-    padding-top: 12px;
-    padding-bottom: 12px;
-    white-space: normal;
-}
-
+.icon-button:disabled,
 .btn:disabled {
     opacity: 0.38;
     cursor: default;
@@ -618,38 +628,15 @@ button.assist-chip:active::after,
 .btn-text {
     background: transparent;
     color: var(--md-primary);
-    padding: 0 12px;
+    padding: 12px;
 }
 
 .btn-danger {
     color: var(--md-error);
 }
 
-/* Главная кнопка экрана — во всю ширину и чуть выше (48 px: удобнее попасть пальцем) */
 .btn-block {
     width: 100%;
-    height: 48px;
-    border-radius: 24px;
-}
-
-/* Подписи действий в настройках читаются целиком и при крупном системном шрифте. */
-.settings-page .btn,
-.account-settings .btn,
-.litnet-login-panel .btn {
-    min-height: 40px;
-    height: auto;
-    padding-top: 10px;
-    padding-bottom: 10px;
-    white-space: normal;
-    text-align: center;
-    overflow-wrap: anywhere;
-    max-width: 100%;
-}
-
-.account-settings .btn,
-.litnet-login-panel .btn {
-    min-height: 48px;
-    border-radius: 24px;
 }
 
 .account-settings .expand-body {
@@ -657,6 +644,7 @@ button.assist-chip:active::after,
 }
 
 .account-settings .expand-body .card-note,
+.site-catalog > .card-note,
 .litnet-login-panel .card-note,
 .litnet-login-panel .supporting-text {
     padding: 0;
@@ -666,12 +654,6 @@ button.assist-chip:active::after,
     display: flex;
     flex-direction: column;
     gap: 16px;
-}
-
-.settings-page .btn-block {
-    min-height: 48px;
-    padding-top: 12px;
-    padding-bottom: 12px;
 }
 
 .icon-button {
@@ -860,16 +842,6 @@ button.assist-chip:active::after,
     display: flex;
     flex-direction: column;
     gap: 12px;
-}
-
-.mirror-settings .btn {
-    min-height: 48px;
-    height: auto;
-    padding-top: 12px;
-    padding-bottom: 12px;
-    border-radius: 24px;
-    white-space: normal;
-    overflow-wrap: anywhere;
 }
 
 .mirror-status {
@@ -1075,6 +1047,10 @@ button.assist-chip:active::after,
     color: var(--md-error);
 }
 
+.card-error .icon-button {
+    color: inherit;
+}
+
 :root[data-theme="dark"] .card-error .card-header-icon,
 :root[data-theme="amoled"] .card-error .card-header-icon {
     color: var(--md-on-error-container);
@@ -1195,20 +1171,6 @@ label.list-item {
 .list-item-headline {
     font-size: 16px;
     line-height: 24px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-}
-
-/* Длинный заголовок, который важно прочитать целиком (в настройках) */
-.list-item-headline.wrap {
-    white-space: normal;
-    overflow-wrap: anywhere;
-}
-
-.settings-page .list-item-headline,
-.account-settings .list-item-headline {
-    white-space: normal;
     overflow-wrap: anywhere;
 }
 
@@ -1408,18 +1370,18 @@ label.list-item {
 .chip-set {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 16px 8px;
 }
 
 .filter-chip,
 .assist-chip {
     position: relative;
-    overflow: hidden;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    height: 32px;
-    padding: 0 16px;
+    min-height: 32px;
+    max-width: 100%;
+    padding: 4px 16px;
     border: 1px solid var(--md-outline);
     border-radius: 8px;
     background: transparent;
@@ -1427,7 +1389,15 @@ label.list-item {
     line-height: 20px;
     font-weight: 500;
     letter-spacing: 0.1px;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+}
+
+/* Видимая высота чипа — 32 px, область касания — 48 px. */
+.chip-set button::before {
+    content: "";
+    position: absolute;
+    /* Инсет отсчитывается от внутренней кромки рамки толщиной 1 px. */
+    inset: -9px 0;
 }
 
 .filter-chip {
@@ -1456,18 +1426,23 @@ button.assist-chip {
 
 .segmented {
     display: flex;
-    height: 40px;
+    min-height: 48px;
 }
 
 .segment {
     position: relative;
     overflow: hidden;
-    flex: 1 1 0;
-    min-width: 0;
+    /* Оставляем место под выбранный значок и длинные подписи вроде «Аудио ZIP». */
+    flex: 1 1 auto;
+    min-width: 48px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    align-content: center;
     justify-content: center;
-    gap: 8px;
+    column-gap: 4px;
+    padding: 4px;
+    overflow-wrap: normal;
     border: 1px solid var(--md-outline);
     background: transparent;
     color: var(--md-on-surface);
@@ -1478,15 +1453,21 @@ button.assist-chip {
 }
 
 .segment:first-child {
-    border-radius: 20px 0 0 20px;
+    border-radius: 24px 0 0 24px;
 }
 
 .segment:last-child {
-    border-radius: 0 20px 20px 0;
+    border-radius: 0 24px 24px 0;
 }
 
 .segment + .segment {
     border-left: none;
+}
+
+@media (max-width: 359px) {
+    .segment {
+        padding-inline: 1px;
+    }
 }
 
 .segment.selected {
@@ -1496,6 +1477,7 @@ button.assist-chip {
 
 /* Формат, который не подходит для сайта (TXT для комиксов, CBZ для текста) */
 .segment:disabled,
+.checkbox:disabled,
 .switch:disabled {
     opacity: 0.38;
     cursor: default;
@@ -1598,6 +1580,20 @@ button.assist-chip {
     border-style: dotted;
 }
 
+@media (prefers-reduced-motion: reduce) {
+    .linear-progress::before {
+        width: 100%;
+        animation: none;
+        background: repeating-linear-gradient(90deg, var(--md-primary) 0 6px, transparent 6px 12px);
+    }
+
+    .spinner {
+        animation: none;
+        border-color: var(--md-primary);
+        border-style: dotted;
+    }
+}
+
 /* --- Книга и файлы -------------------------------------------------------- */
 
 .book-summary {
@@ -1666,7 +1662,8 @@ button.assist-chip {
 
 .book-host {
     margin-top: 6px;
-    height: 24px;
+    min-height: 24px;
+    max-width: 100%;
     padding: 0 8px;
     border: 1px solid var(--md-outline);
     border-radius: 6px;
@@ -1708,10 +1705,25 @@ button.assist-chip {
     letter-spacing: 0.5px;
 }
 
-/* Имя файла — главное в строке: до двух строк вместо обрезки на первой */
+/* При нехватке места переносим действия целиком, сохраняя видимое имя файла. */
+.file-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+
+.file-row .list-item-text {
+    flex: 1 1 128px;
+}
+
+.file-row .list-item-trailing {
+    margin-left: auto;
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
 .file-row .list-item-headline {
-    white-space: normal;
-    overflow-wrap: anywhere;
+    overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -1875,6 +1887,16 @@ a.book-host {
 
 /* --- Сайты и настройки ---------------------------------------------------- */
 
+/* Каталог уже отступает на 16 px внутри карточки. */
+.site-catalog > .list,
+.site-catalog > .list-item {
+    margin-inline: -16px;
+}
+
+.site-catalog > .list-item {
+    width: auto;
+}
+
 .search-bar {
     display: flex;
     align-items: center;
@@ -1890,6 +1912,7 @@ a.book-host {
 .search-bar input {
     flex: 1;
     min-width: 0;
+    min-height: 48px;
     border: none;
     outline: none;
     background: transparent;
@@ -1900,6 +1923,10 @@ a.book-host {
 
 .search-bar input::placeholder {
     color: var(--md-on-surface-variant);
+}
+
+.search-bar:focus-within {
+    box-shadow: inset 0 0 0 2px var(--md-primary);
 }
 
 /* Настройка с переключателем-сегментами и подробным пояснением */
@@ -2045,12 +2072,13 @@ a.book-host {
 
 /* --- Защищённый экспорт входов: модальный диалог Material 3 ------------- */
 .account-export-dialog {
+    --field-bg: var(--md-surface-container-high);
     box-sizing: border-box;
     width: min(440px, calc(100vw - 32px));
-    max-height: calc(100dvh - 32px);
+    max-height: calc(100vh - 32px);
     margin: auto;
     padding: 24px;
-    border: 0;
+    border: var(--card-border);
     border-radius: 28px;
     background: var(--md-surface-container-high);
     color: var(--md-on-surface);
@@ -2062,7 +2090,6 @@ a.book-host {
 .account-export-dialog h2 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 400; }
 .account-export-dialog .text-field { min-width: 0; margin: 0; }
 .account-export-dialog .card-actions { padding: 0; justify-content: flex-end; flex-wrap: wrap; }
-.account-export-dialog .btn { min-height: 48px; white-space: normal; }
 .account-export-error { color: var(--md-error); font-size: 14px; line-height: 20px; margin: 0; }
 
 /* --- Ошибка Blazor (div из index.html, показывается самим Blazor) --------- */

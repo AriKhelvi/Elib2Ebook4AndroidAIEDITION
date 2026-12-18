@@ -22,7 +22,10 @@
                         <span class="text-field-label">Сайт</span>
                         <select class="text-field-input" value="@_siteChoice" disabled="@_browserBusy" @onchange="ChooseSite">
                             <option value="">Выберите сайт</option>
-                            @foreach (var site in _browserSites) { <option value="@site.Host">@site.Name — @site.Host</option> }
+                            @foreach (var site in _browserSites)
+                            {
+                                <option value="@site.Host">@(string.Equals(site.Name, site.Host, StringComparison.OrdinalIgnoreCase) ? site.Host : $"{site.Name} — {site.Host}")</option>
+                            }
                             <option value="other">Другой сайт — логин и пароль</option>
                             @foreach (var binding in Mirrors.Bindings.OrderBy(item => item.MirrorOrigin, StringComparer.OrdinalIgnoreCase))
                             {
@@ -35,7 +38,7 @@
                     {
                         <label class="text-field">
                             <span class="text-field-label">Адрес сайта</span>
-                            <input class="text-field-input" placeholder="author.today или ссылка на книгу" autocapitalize="off" spellcheck="false" inputmode="url" value="@_customSite" @oninput="ChangeCustomSite" />
+                            <input class="text-field-input" placeholder="Домен или ссылка на книгу" autocapitalize="off" spellcheck="false" inputmode="url" value="@_customSite" @oninput="ChangeCustomSite" />
                         </label>
                     }
                 }
@@ -146,14 +149,21 @@
             <div class="expand-body">
                 <label class="search-bar">
                     <Icon Name="search" />
-                    <input type="search" placeholder="Найти сайт или аккаунт" aria-label="Поиск сохранённых входов" @bind="_search" @bind:event="oninput" />
+                    <input type="search" placeholder="Сайт или аккаунт" aria-label="Поиск сохранённых входов" @bind="_search" @bind:event="oninput" />
                 </label>
             </div>
             @foreach (var host in FilteredHosts)
             {
-                <div class="list-item two-line has-actions">
+                var name = SiteName(host);
+                <div class="list-item has-actions">
                     <span class="list-item-leading"><Icon Name="globe" /></span>
-                    <span class="list-item-text"><span class="list-item-headline">@SiteName(host)</span><span class="list-item-supporting">@host</span></span>
+                    <span class="list-item-text">
+                        <span class="list-item-headline">@name</span>
+                        @if (!string.Equals(name, host, StringComparison.OrdinalIgnoreCase))
+                        {
+                            <span class="list-item-supporting">@host</span>
+                        }
+                    </span>
                     <button type="button" class="icon-button" disabled="@_browserBusy" @onclick="() => AddCredentialFor(host)" aria-label="Добавить аккаунт для @host"><Icon Name="plus" /></button>
                 </div>
                 @foreach (var account in _accounts.GetValueOrDefault(host) ?? [])

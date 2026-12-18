@@ -38,7 +38,7 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
             ct.ThrowIfCancellationRequested();
             var root = Application.Current?.Windows.FirstOrDefault()?.Page
                 ?? throw new InvalidOperationException("Не удалось открыть окно входа.");
-            var page = new LitnetLoginPage(request, capture, root.BackgroundColor);
+            var page = new LitnetLoginPage(request, capture);
             using var cancellation = ct.Register(() => MainThread.BeginInvokeOnMainThread(page.Cancel));
             try
             {
@@ -73,7 +73,7 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
 
         public Task<BrowserResult> Result => _completion.Task;
 
-        public LitnetLoginPage(AccountAuthorizationRequest request, BrowserSessionRequest capture, Color appSurface)
+        public LitnetLoginPage(AccountAuthorizationRequest request, BrowserSessionRequest capture)
         {
             _request = request;
             _capture = capture;
@@ -81,26 +81,22 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
                 _sessionCapture = new(capture.Origin, capture.PageOrigins);
             _confirmation = new(request.CallbackUri);
             Title = request.Title;
-            var systemDark = Application.Current?.RequestedTheme == AppTheme.Dark;
-            var surface = appSurface is { Alpha: > 0.99f } ? appSurface : Color.FromArgb(systemDark ? "#111418" : "#F8F9FF");
-            var dark = surface.Red * 0.2126 + surface.Green * 0.7152 + surface.Blue * 0.0722 < 0.5;
-            var primary = Color.FromArgb(dark ? "#9ECAFF" : "#0061A4");
-            var onPrimary = Color.FromArgb(dark ? "#003258" : "#FFFFFF");
-            BackgroundColor = surface;
+            var colors = ThemeInterop.Palette;
+            BackgroundColor = colors[0];
             _host = new Label
             {
                 Text = request.AuthorizationUri.GetLeftPart(UriPartial.Authority),
-                TextColor = Color.FromArgb(dark ? "#E1E2E8" : "#191C20"), FontSize = 16,
+                TextColor = colors[1], FontSize = 16,
                 FontAttributes = FontAttributes.Bold, LineBreakMode = LineBreakMode.TailTruncation, MaxLines = 1,
                 VerticalOptions = LayoutOptions.Center
             };
             _notice = new Label { Text = capture == null
                 ? "Войдите на сайте и завершите его подтверждения. Затем нажмите «Перехватить токен»."
                 : "Войдите на сайте, вернитесь на его страницу и нажмите «Перехватить токен». Для другого аккаунта сначала выйдите из прежнего на сайте.",
-                TextColor = Color.FromArgb(dark ? "#C3C7CF" : "#43474E"), FontSize = 13 };
+                TextColor = colors[2], FontSize = 13 };
             var cancel = new Button
             {
-                Text = "Отмена", BackgroundColor = Colors.Transparent, TextColor = primary,
+                Text = "Отмена", BackgroundColor = Colors.Transparent, TextColor = colors[3],
                 FontSize = 14, MinimumHeightRequest = 48, CornerRadius = 24, BorderWidth = 0,
                 Padding = new Thickness(12, 8)
             };
@@ -108,7 +104,7 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
             var header = new Grid
             {
                 Padding = new Thickness(12, 8),
-                BackgroundColor = surface,
+                BackgroundColor = colors[0],
                 ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Star }, new ColumnDefinition { Width = GridLength.Auto } },
                 RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = GridLength.Auto } }
             };
@@ -118,7 +114,8 @@ public sealed class AndroidLitnetAuthorizationBrowser : ILitnetAuthorizationBrow
             Grid.SetColumnSpan(_notice, 2);
             var complete = new Button
             {
-                Text = "Перехватить токен", BackgroundColor = primary, TextColor = onPrimary,
+                Text = "Перехватить токен", BackgroundColor = colors[3], TextColor = colors[4],
+                LineBreakMode = LineBreakMode.WordWrap,
                 FontSize = 14, MinimumHeightRequest = 48, CornerRadius = 24, BorderWidth = 0,
                 Padding = new Thickness(24, 10), Margin = new Thickness(0, 8, 0, 0)
             };

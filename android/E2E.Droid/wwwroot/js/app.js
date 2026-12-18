@@ -76,9 +76,11 @@
     // Сообщаем приложению цвет фона темы — им красятся системные панели и фон под ними (ThemeInterop.cs)
     function syncNative() {
         const theme = document.documentElement.getAttribute('data-theme');
-        const background = getComputedStyle(document.documentElement).getPropertyValue('--md-surface').trim();
+        const style = getComputedStyle(document.documentElement);
+        const colors = ['surface', 'on-surface', 'on-surface-variant', 'primary', 'on-primary']
+            .map(role => style.getPropertyValue('--md-' + role).trim());
         if (window.DotNet && window.DotNet.invokeMethodAsync) {
-            window.DotNet.invokeMethodAsync('E2E.Droid', 'ApplyNativeTheme', DARK_THEMES.indexOf(theme) >= 0, background)
+            window.DotNet.invokeMethodAsync('E2E.Droid', 'ApplyNativeTheme', DARK_THEMES.indexOf(theme) >= 0, colors)
                 .catch(() => { });
         }
     }
@@ -127,6 +129,13 @@
 
     const exportDialogs = new WeakMap();
     window.e2e = {
+        browserBook: {
+            open: dialog => {
+                if (!dialog.open) dialog.showModal();
+                dialog.querySelector('input')?.focus();
+            },
+            close: dialog => { if (dialog.open) dialog.close(); }
+        },
         // Секреты остаются в компоненте: этот помощник управляет только фокусом и закрытием окна.
         accountExportDialog: {
             open: (dialog, receiver) => {
